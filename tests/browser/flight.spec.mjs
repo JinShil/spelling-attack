@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { createServer, get } from 'node:http';
+import { WORDS, formation } from '../../src/game.ts';
 
 const key = 'spelling-attack.orbital.v1';
 test.beforeEach(async({page})=>{
@@ -55,6 +56,9 @@ async function observeRealRecordings(page) {
 const wordHeard = page=>page.evaluate(()=>window.testVoice.calls.at(-1).match(/\/voice\/([a-z]+)\.wav$/)[1]);
 const ready = page=>expect(page.locator('#signal-label')).toHaveText('SIGNAL LOCKED');
 const launch = page=>page.getByRole('button',{name:'Launch mission'}).click();
+const expectSlots = (row, word, typed='') => expect(row.locator(':scope > span')).toHaveText(
+  Array.from(word, (_,i)=>typed[i] ?? '')
+);
 
 test('launch, fire each letter, and clear a ship without submitting',async({page},info)=>{
   await controlledVoice(page);
@@ -71,15 +75,34 @@ test('launch, fire each letter, and clear a ship without submitting',async({page
   await page.getByRole('button',{name:'Cadet, Relaxed speed'}).click();
   await launch(page); await ready(page);
   const word=await wordHeard(page), answer=page.getByRole('textbox',{name:'Your spelling'});
+  const slots=page.locator('#slots'), ship=page.locator('.ship-word.locked');
+  const flight=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)).flight,key);
+  const lengths=formation(flight).map(id=>WORDS[id].length);
+  await expect.poll(()=>page.locator('.ship-word').evaluateAll(rows=>rows.map(row=>row.childElementCount))).toEqual(lengths);
+  await expectSlots(slots,word); await expectSlots(ship,word);
+  await expect(answer).toHaveAccessibleDescription(word.length+' letters');
+  expect(await slots.locator('span').first().evaluate(cell=>{
+    const bounds=cell.getBoundingClientRect();
+    return document.elementFromPoint(bounds.x+bounds.width/2,bounds.y+bounds.height/2)?.id;
+  })).toBe('answer');
   expect(await page.locator('body').innerText()).not.toMatch(new RegExp('\\b'+word+'\\b','i'));
-  await page.screenshot({path:info.outputPath('intercept.png'),scale:'css'});
   await answer.pressSequentially(word[0]);
-  await expect(page.locator('#slots .filled')).toHaveCount(1);
+  await expectSlots(slots,word,word[0]); await expectSlots(ship,word,word[0]);
+  await expect(page.locator('.ship-word.waiting > span:not(:empty)')).toHaveCount(0);
+  await page.screenshot({path:info.outputPath('intercept.png'),scale:'css'});
   await answer.press('z'); await expect(page.locator('#feedback')).toHaveText('Try that letter again.');
   await expect(answer).toHaveValue(word[0]); await expect(page.locator('#shields .charged')).toHaveCount(3);
   await answer.press('Backspace'); await expect(answer).toHaveValue(word[0]);
-  await answer.pressSequentially(word.slice(1)); await expect(page.locator('#clears')).toHaveText('1 / 20 cleared');
-  await ready(page); expect(await wordHeard(page)).not.toBe(word);
+  await expectSlots(slots,word,word[0]); await expectSlots(ship,word,word[0]);
+  await answer.pressSequentially(word.slice(1,-1)); await expectSlots(slots,word,word.slice(0,-1));
+  await Promise.all([
+    expectSlots(slots,word,word), expectSlots(page.locator('.ship-word.cleared'),word,word),
+    answer.press(word.at(-1)),
+  ]);
+  await expect(page.locator('#clears')).toHaveText('1 / 20 cleared');
+  await ready(page);
+  const next=await wordHeard(page); expect(next).not.toBe(word);
+  await expectSlots(slots,next); await expectSlots(ship,next);
   expect(errors).toEqual([]);
 });
 
@@ -99,6 +122,7 @@ test('speech never overlaps, replay freezes approach, and stale events cannot st
   await page.evaluate(()=>window.oldEnd());
   await expect(page.locator('#signal-label')).toHaveText('TRANSMITTING');
   await expect(answer).toHaveValue(word[0]);
+  await expectSlots(page.locator('#slots'),word,word[0]);
   await answer.fill(word); await expect(page.locator('#clears')).toHaveText('1 / 20 cleared');
   await expect.poll(()=>page.evaluate(()=>window.testVoice.calls.length)).toBe(4);
   await page.evaluate(()=>window.testVoice.finish()); await ready(page);
@@ -114,6 +138,8 @@ test('a flight resumes its assigned word and letters in a keyboard-sized viewpor
   await page.getByRole('button',{name:'Return to hangar'}).click(); await page.reload();
   await page.getByRole('button',{name:'Resume mission'}).click(); await ready(page);
   expect(await wordHeard(page)).toBe(word); await expect(page.locator('#answer')).toHaveValue(word[0]);
+  await expectSlots(page.locator('#slots'),word,word[0]);
+  await expectSlots(page.locator('.ship-word.locked'),word,word[0]);
   await page.setViewportSize({width:390,height:355});
   await expect.poll(()=>page.locator('#answer,[data-action=replay]').evaluateAll(elements=>elements.every(el=>{
     const r=el.getBoundingClientRect();return r.top>=0 && r.bottom<=356 && r.width>30;
@@ -138,6 +164,7 @@ test('the full mission clears exactly twenty individual words and offers an unti
   expect(saved.flight).toBeNull();expect(saved.best).toBeGreaterThan(2000);
   await page.getByRole('button',{name:'Practice tricky words'}).click(); await ready(page);
   await expect(page.locator('#seconds')).toHaveText('Untimed'); expect(await wordHeard(page)).toBe(heard[0]);
+  await expectSlots(page.locator('#slots'),heard[0]);
   await page.locator('#answer').fill(heard[0]); await expect(page.getByRole('heading',{name:'Sector cleared!'})).toBeVisible();
   await page.getByRole('button',{name:'Return to hangar'}).click(); await page.reload();
   await expect(page.getByRole('button',{name:'Launch mission'})).toBeVisible();

@@ -27,3 +27,14 @@ export function action(id: string, label: string, glyph?: string, style = 'butto
   return '<button type="button" data-action="' + id + '" class="' + style + '">' +
     (glyph ? icon(glyph) : '') + '<span>' + label + '</span></button>';
 }
+
+export function showLetterSlots(row: HTMLElement, length: number, typed: string) {
+  if (row.childElementCount !== length) {
+    row.replaceChildren(...Array.from({ length }, () => document.createElement('span')));
+  }
+  if (row.textContent === typed) return;
+  for (let i = 0; i < length; i++) {
+    const letter = typed[i] ?? '';
+    if (row.children[i].textContent !== letter) row.children[i].textContent = letter;
+  }
+}

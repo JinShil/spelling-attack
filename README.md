@@ -8,7 +8,7 @@ Orbital Intercept is a browser-based 3D spelling arcade game. Launch the Kestrel
 
 - One mission shuffles the same 20 simple English words into four waves of five. Cadet, Pilot and Ace change the approach time.
 - Several ships fly in together. One ship transmits at a time, and its approach clock starts when the spoken cue finishes. Space or the Replay button repeats the cue.
-- Correct letters stay locked in. A wrong letter breaks the clean streak. Clean streaks increase the score bonus up to five times.
+- Each ship shows one blank space per letter. Correct letters fill the target’s spaces and the matching spaces in the typing panel. A wrong letter breaks the clean streak and keeps the letters already filled. Clean streaks increase the score bonus up to five times.
 - A ship that reaches the interceptor costs one of three shields. The word returns in the same wave. Spell all 20 to clear the sector.
 - Esc or the pause button suspends the mission. The game also pauses when the tab is hidden. Flight progress, audio settings and the personal best are saved in the current browser when storage is available.
 - The end-of-flight screen offers untimed practice for words missed during that flight.

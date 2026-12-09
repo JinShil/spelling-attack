@@ -4,7 +4,7 @@ import { WORDS, PACES, WAVE_COUNT, MAX_SHIELDS, breach, cleared, fireLetter, isF
   newFlight, target, timeLimit, wave, type Flight, type Pace } from './game';
 import { loadPilot, savePilot } from './save';
 import { SpaceScene } from './scene';
-import { action, icon } from './ui';
+import { action, icon, showLetterSlots } from './ui';
 
 const pilot = loadPilot();
 const audio = new GameAudio(pilot.settings);
@@ -16,7 +16,7 @@ const cap = (s: string) => s[0].toUpperCase()+s.slice(1);
 const paceNames: Record<Pace, string> = { cadet:'Relaxed', pilot:'Standard', ace:'Fast' };
 
 app.innerHTML = `
-  <div class="universe" aria-hidden="true"><div class="orbit"></div><canvas id="dust"></canvas><canvas id="ships"></canvas><canvas id="fx"></canvas><div class="shade"></div></div>
+  <div class="universe" aria-hidden="true"><div class="orbit"></div><canvas id="dust"></canvas><canvas id="ships"></canvas><canvas id="fx"></canvas><div class="shade"></div><div id="ship-words"></div></div>
   <header class="topbar">
     <div class="brand"><span class="insignia">${icon('badge')}</span><span>SPELLING<span class="brand-light">ATTACK</span></span></div>
     <div class="top-actions"><div class="record">${icon('trophy')}<div><span class="small-label">PERSONAL BEST</span><strong id="best"></strong></div></div>
@@ -43,8 +43,9 @@ app.innerHTML = `
       <div class="range-line"><span id="range-label">APPROACH</span><span class="range-track"><i id="range-fill"></i></span><b id="seconds"></b></div>
       <div class="console" id="console"><div class="signal-icon">${icon('sound')}</div>
         <div class="entry"><label for="answer" id="signal-label">INCOMING SIGNAL</label>
-          <input id="answer" type="text" inputmode="text" enterkeyhint="go" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Your spelling" placeholder="Type the word…" maxlength="32">
-          <div id="slots" aria-hidden="true" class="slots"></div></div>
+          <div class="spelling-input"><div id="slots" aria-hidden="true" class="slots"></div>
+            <input id="answer" type="text" inputmode="text" enterkeyhint="go" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Your spelling" aria-describedby="letter-count" maxlength="32"></div>
+          <span id="letter-count" hidden></span></div>
         <button type="button" data-action="replay" class="replay" aria-label="Hear word again" title="Hear word again (Space)">${icon('repeat')}<span>Replay</span></button>
       </div>
       <div class="flight-foot"><span id="feedback" role="status"></span><span class="shortcuts"><kbd>SPACE</kbd> Replay <i></i> <kbd>ESC</kbd> Pause</span></div>
@@ -54,10 +55,11 @@ app.innerHTML = `
 `;
 
 const hangar = get('hangar'), cockpit = get('cockpit'), input = get<HTMLInputElement>('answer');
+const answerSlots = get('slots');
 const replayButton = app.querySelector<HTMLButtonElement>('[data-action="replay"]')!;
 const pauseButton = app.querySelector<HTMLButtonElement>('[data-action="pause"]')!;
 const setupButton = app.querySelector<HTMLButtonElement>('[data-action="settings"]')!;
-const scene = new SpaceScene(get('dust'),get('ships'),get('fx'));
+const scene = new SpaceScene(get('dust'),get('ships'),get('fx'),get('ship-words'));
 type Phase = 'loading' | 'speaking' | 'ready' | 'gap';
 type Dialog = 'settings' | 'help' | 'pause' | 'audio' | 'results';
 let flight: Flight | null = null;
@@ -93,11 +95,10 @@ function inputFocus() {
 function readyAudio() { void audio.unlock().catch(() => {}); }
 function clearSpeech() { speechSerial++; audio.cancel(); }
 
-function updateInput() {
-  if (!flight) return;
-  input.value = flight.prefix;
-  const length = target(flight)?.length ?? 0;
-  get('slots').innerHTML = Array.from({ length }, (_,i)=>'<i'+(i<flight!.prefix.length?' class="filled"':'')+'></i>').join('');
+function showAnswer(length: number, typed: string) {
+  if (answerSlots.childElementCount !== length) get('letter-count').textContent = length + ' letters';
+  showLetterSlots(answerSlots, length, typed);
+  if (input.value !== typed) input.value = typed;
 }
 function status(label: string, feedback: string) {
   get('signal-label').textContent=label;
@@ -121,7 +122,6 @@ function telemetry() {
   get('progress-fill').style.width=(100*n/total)+'%';
   get('range-label').textContent=practice?'PRACTICE':'APPROACH';
   const combo=get('combo'); combo.hidden=flight.chain<2; combo.textContent=flight.chain+'× clean streak';
-  updateInput();
   range();
 }
 function range() {
@@ -136,6 +136,7 @@ function range() {
 function speak() {
   if (!flight || modal || !isFlying(flight)) return;
   const id=flight.pending[0], serial=++speechSerial;
+  showAnswer(WORDS[id].length, flight.prefix);
   phase='loading'; toastUntil=0;
   status('TUNING IN','Acquiring the next transmission…');
   const current=()=>serial===speechSerial && !modal && flight?.pending[0]===id;
@@ -187,7 +188,8 @@ function afterTarget(previousWave: number, message: string) {
   } else if (!flight?.pending.length) announce(practice?'Drill complete':'Sector clear');
 }
 function acceptText(value: string, deleting: boolean) {
-  if (!flight || modal || !['speaking','ready'].includes(phase) || deleting) { input.value=flight?.prefix??''; return; }
+  if (!flight || modal || !['speaking','ready'].includes(phase) || deleting) { input.value=answerSlots.textContent ?? ''; return; }
+  const word=target(flight);
   const prefix=flight.prefix, additions=value.startsWith(prefix)?value.slice(prefix.length):value;
   for (const letter of additions.toLowerCase()) {
     const previousWave=wave(flight), index=flight.prefix.length, scoreBefore=flight.score;
@@ -200,11 +202,12 @@ function acceptText(value: string, deleting: boolean) {
     }
     scene.shoot(); audio.play('shot',index);
     if (outcome==='destroyed') {
-      scene.destroy(flight.score-scoreBefore); audio.play('explode',flight.chain); afterTarget(previousWave,'Target cleared!'); break;
+      showAnswer(word.length,word);
+      scene.destroy(flight.score-scoreBefore,word); audio.play('explode',flight.chain); afterTarget(previousWave,'Target cleared!'); return;
     }
-    toastUntil=0; get('feedback').textContent='Direct hit!'; updateInput();
+    toastUntil=0; get('feedback').textContent='Direct hit!';
   }
-  input.value=flight.prefix;
+  showAnswer(word.length,flight.prefix);
   if (!practice) store();
 }
 input.addEventListener('compositionstart',()=>{ composing=true; });
@@ -344,6 +347,7 @@ function frame(now: number) {
       if (!flight.remaining) {
         const prior=wave(flight);
         scene.hitShield(); audio.play('impact'); breach(flight);
+        showAnswer(target(flight).length,'');
         afterTarget(prior,flight.shields?'Shield hit. The word will return.':'Shields depleted.');
       }
     }

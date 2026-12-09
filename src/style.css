@@ -120,12 +120,20 @@ h1 em { font: inherit; color: var(--orange) }
 .console.speaking .signal-icon { color: #ffcd97; border-color: var(--orange) }
 .entry { flex: 1; min-width: 0 }
 .entry label { display: block; color: var(--cyan); font-size: 9px }
-.entry input { width: 100%; padding: 0; margin: 2px 0; border: 0; background: transparent; color: white; outline: 0; font-size: 23px; font-weight: 600; line-height: 1.05; caret-color: var(--cyan) }
-.entry input:focus-visible { outline: 0 }
-.entry input::placeholder { color: #98aabd; font-weight: 400; opacity: 1 }
-.slots { display: flex; gap: 3px; min-height: 2px }
-.slots i { width: 13px; height: 2px; background: #52606a }
-.slots i.filled { background: var(--cyan) }
+.spelling-input { position: relative; margin-top: 4px }
+.spelling-input input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; opacity: 0; font-size: 20px; cursor: text }
+.slots { --cell-w: 34px; --cell-h: 35px; --cell-font: 24px; display: flex; gap: 5px }
+.slots > span { display: grid; place-items: center; flex: 0 1 var(--cell-w); width: var(--cell-w); min-width: 0; height: var(--cell-h); border: 1px solid #7891a4; border-bottom-width: 2px; border-radius: 4px; background: #101f30; color: #e9ffff; font-size: var(--cell-font); line-height: 1; font-weight: 700 }
+.slots > span:not(:empty) { background: #17414c; border-color: #72bec9 }
+.spelling-input:focus-within .slots > :first-child:empty,
+.spelling-input:focus-within .slots > :not(:empty) + :empty { border-color: var(--cyan); box-shadow: inset 0 -1px var(--cyan) }
+#ship-words { position: absolute; inset: 0; pointer-events: none }
+.ship-word { position: absolute; top: 0; left: 0; width: max-content; --cell-w: 21px; --cell-h: 24px; --cell-font: 17px; gap: 3px }
+.ship-word > span { border-radius: 3px; box-shadow: 0 1px 4px #02081299 }
+.ship-word.locked,.ship-word.cleared { z-index: 1 }
+.ship-word.waiting { --cell-w: 12px; --cell-h: 10px }
+.ship-word.waiting > span { border-width: 1px; border-radius: 2px; background: #0a1824e6; border-color: #a2b3bf }
+.ship-word.cleared > span { border-color: #ffc28f; color: #fff4d9; background: #3a291d }
 .replay { padding: 10px 12px; border: 1px solid var(--edge); border-radius: 6px; color: #dcecf3; background: #152636; font-size: 13px }
 .replay:disabled { opacity: .47 }
 .flight-foot { margin-top: 5px; padding: 0 4px; display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 18px; font-size: 12px; color: #c6d4df; text-shadow: 0 1px 3px #030610 }
@@ -209,7 +217,7 @@ kbd { font-family: inherit; padding: 1px 3px; border: 1px solid #435363; border-
   .combo { top: 40px; font-size: 14px }
   .flight-bottom { bottom: max(5px,env(safe-area-inset-bottom)) }
   .console { padding: 8px 10px; gap: 9px }
-  .entry input { font-size: 19px }
+  .spelling-input .slots { --cell-w: 29px; --cell-h: 31px; --cell-font: 22px; gap: 4px }
   .shortcuts { display: none }
   .flight-foot { min-height: 14px; font-size: 11px; margin-top: 2px }
   .range-line { margin-bottom: 3px }

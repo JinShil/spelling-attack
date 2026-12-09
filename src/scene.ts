@@ -1,6 +1,7 @@
-import { formation, timeLimit, type Flight } from './game';
+import { WORDS, formation, timeLimit, type Flight } from './game';
 import { makeAsteroid, makeInterceptor, makeRaider, type Vec3 } from './models';
 import { pose, project, Renderer, toWorld, type Lens, type Object3D, type Point, type Pose } from './renderer';
+import { showLetterSlots } from './ui';
 
 export interface View {
   flight: Flight | null;
@@ -40,14 +41,14 @@ export class SpaceScene {
   private focus?: { id: number; at: Vec3; size: number };
   private bolts: Bolt[] = [];
   private particles: Particle[] = [];
-  private ring?: { at: Vec3; life: number; color: string; points: number };
+  private ring?: { at: Vec3; size: number; life: number; color: string; points: number; word: string };
   private flash = 0;
   private impact = 0;
   private muzzle = 1;
   private lastDraw = -1;
   private wasPaused = false;
 
-  constructor(private dust: HTMLCanvasElement, private meshes: HTMLCanvasElement, private effects: HTMLCanvasElement) {
+  constructor(private dust: HTMLCanvasElement, private meshes: HTMLCanvasElement, private effects: HTMLCanvasElement, private wordLayer: HTMLElement) {
     this.sky = dust.getContext('2d')!;
     this.fx = effects.getContext('2d')!;
     this.renderer = new Renderer(meshes);
@@ -60,11 +61,11 @@ export class SpaceScene {
     this.flash = .16;
     this.burst(this.focus.at, 6, 2.5, cyan);
   }
-  destroy(points: number) {
+  destroy(points: number, word: string) {
     if (!this.focus) return;
     this.burst(this.focus.at, 42, 6.5, orange);
     this.burst(this.focus.at, 16, 5, cyan);
-    this.ring = { at: [...this.focus.at], life: .65, color: orange, points };
+    this.ring = { at: [...this.focus.at], size: this.focus.size, life: .65, color: orange, points, word };
     this.positions.delete(this.focus.id);
     this.focus = undefined;
   }
@@ -78,6 +79,7 @@ export class SpaceScene {
   }
   reset() {
     this.positions.clear(); this.focus = undefined; this.ring = undefined;
+    this.wordLayer.replaceChildren();
     this.particles = []; this.bolts = []; this.impact = this.flash = 0;
   }
   private burst(p: Vec3, count: number, speed: number, color: string) {
@@ -126,6 +128,12 @@ export class SpaceScene {
     this.renderer.draw(l,objects,this.fx);
     this.effectsFrame(dt,view.reduced);
     if (!menu && this.focus && view.locked) this.reticle(view.speaking);
+    let labels = this.positions.size;
+    if (this.ring && !view.locked && !menu) {
+      const { at, size, word } = this.ring;
+      this.placeWord(labels++, project(l,at), this.bracketRadius(size,at[2]), word.length, word, 'cleared');
+    }
+    while (this.wordLayer.childElementCount > labels) this.wordLayer.lastElementChild!.remove();
     this.flash=Math.max(0,this.flash-dt); this.impact=Math.max(0,this.impact-dt);
   }
 
@@ -192,6 +200,8 @@ export class SpaceScene {
       if (lead&&locked) this.focus={id,at,size};
       const p=project(l,at), rr=clamp(l.f*size/at[2]*.8,6,70);
       this.glow(this.sky,p,rr*1.45,'rgba(255,78,36,.18)');
+      const active=lead && locked;
+      this.placeWord(i, p, this.bracketRadius(size,at[2]), WORDS[id].length, active ? flight.prefix : '', active ? 'locked' : 'waiting');
     }
     const aim=this.focus ? project(l,this.focus.at).x/l.w-.5 : 0;
     const z=5.1, desired=Math.min(l.w*(mobile ? .34 : .23),l.h*.29);
@@ -261,10 +271,25 @@ export class SpaceScene {
       ctx.strokeRect(2,2,l.w-4,l.h-4);
     }
   }
+  private bracketRadius(size: number, depth: number) {
+    const l = this.lens;
+    return clamp(l.f*size*1.55/depth+7, 24, Math.min(l.w*.26,l.h*.22));
+  }
+  private placeWord(index: number, p: Point, radius: number, length: number, typed: string, state: 'waiting' | 'locked' | 'cleared') {
+    let row = this.wordLayer.children.item(index) as HTMLElement | null;
+    if (!row) {
+      row = document.createElement('div');
+      this.wordLayer.append(row);
+    }
+    const classes = 'ship-word slots ' + state;
+    if (row.className !== classes) row.className = classes;
+    showLetterSlots(row, length, typed);
+    const x = Math.round(p.x), y = Math.round(p.y + radius*.74 + 3);
+    row.style.transform = `translate(${x}px,${y}px) translateX(-50%)`;
+  }
   private reticle(speaking: boolean) {
     const ctx=this.fx,l=this.lens,f=this.focus!;
-    const p=project(l,f.at), room=Math.min(l.w*.26,l.h*.22);
-    const r=clamp(l.f*f.size*1.55/f.at[2]+7,24,room);
+    const p=project(l,f.at), r=this.bracketRadius(f.size,f.at[2]);
     const color=speaking?'#fff5ca':cyan;
     ctx.save(); ctx.strokeStyle=color; ctx.lineWidth=1.5;
     ctx.shadowColor='rgba(0,12,19,.9)'; ctx.shadowBlur=3;
