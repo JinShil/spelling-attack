@@ -3,6 +3,7 @@ export const WORDS = [
   'cat', 'dog', 'sun', 'cup', 'hat', 'map', 'pen', 'fox', 'bus', 'bed',
   'bird', 'fish', 'frog', 'duck', 'lamp', 'nest', 'leaf', 'moon', 'ship', 'star',
 ] as const;
+export type Word = typeof WORDS[number];
 
 export const PACES = ['cadet', 'pilot', 'ace'] as const;
 export type Pace = typeof PACES[number];

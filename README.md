@@ -35,6 +35,19 @@ The GitHub Actions workflow builds, tests and deploys `dist/` when changes land 
 
 ## Implementation
 
-The mission uses the fixed `WORDS` array in `src/game.ts`. The application runs entirely in the browser. It prefers an English on-device speech synthesis voice and loads the bundled Flite voice if the browser has none. Ships and asteroids are local triangle meshes, rendered through WebGL or a depth-sorted Canvas renderer when WebGL is unavailable.
+The mission uses the fixed `WORDS` array in `src/game.ts`. GitHub Pages serves one prerecorded WAV per word from `public/voice/`. A single audio player handles every transmission and replay. The target begins its countdown when the recording ends. Ships and asteroids are local triangle meshes, rendered through WebGL or a depth-sorted Canvas renderer when WebGL is unavailable.
 
-The voice runtime and its licenses are in `public/voice/`. The Barlow font license is in `public/fonts/` and the artwork credits are in `public/art/CREDITS.txt`.
+The Barlow font license is in `public/fonts/` and the artwork credits are in `public/art/CREDITS.txt`.
+
+### Regenerating the voice recordings
+
+The clips use Kokoro v1.0's American male `am_michael` voice at 0.9× speed. The English cue for each word comes from `cueFor` in `src/game.ts`, including the sentence that distinguishes “sun” from “son.” [Kokoro voice catalog](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md#american-english)
+
+To regenerate the clips after editing the vocabulary, download `kokoro-v1.0.onnx` and `voices-v1.0.bin` from the model release. In a Python 3.12 environment, run the following from the project root. [Model downloads](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0)
+
+```sh
+python -m pip install kokoro-onnx==0.6.1
+python scripts/generate-voice.py path/to/kokoro-v1.0.onnx path/to/voices-v1.0.bin
+```
+
+Commit the generated WAVs with the vocabulary change and remove clips for retired words. The website build uses those files directly.

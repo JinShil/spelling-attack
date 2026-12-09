@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { WORDS, WAVE_SIZE, PACES, breach, cleared, cueFor, fireLetter, formation, isFlying, newFlight, target, timeLimit, wave } from '../src/game.ts';
 import { loadPilot, savePilot } from '../src/save.ts';
 
@@ -19,6 +21,36 @@ test('every flight shuffles the same twenty simple words exactly once',()=>{
   assert.deepEqual([...a.pending].sort((x,y)=>x-y),WORDS.map((_,i)=>i));
   assert.ok(formation(a).length>1);
   assert.match(cueFor(WORDS.indexOf('sun')),/sky/i);
+});
+
+test('every mission word ships with its own audible PCM recording',()=>{
+  const directory=new URL('../public/voice/',import.meta.url);
+  assert.deepEqual(readdirSync(directory).filter(name=>name.endsWith('.wav')).sort(),WORDS.map(word=>word+'.wav').sort());
+  const hashes=new Set();
+  for (const word of WORDS) {
+    const clip=readFileSync(new URL(word+'.wav',directory));
+    assert.equal(clip.toString('ascii',0,4),'RIFF',word);
+    assert.equal(clip.toString('ascii',8,12),'WAVE',word);
+    assert.equal(clip.readUInt32LE(4)+8,clip.length,word);
+    let rate=0,data;
+    for (let i=12;i+8<=clip.length;) {
+      const name=clip.toString('ascii',i,i+4),size=clip.readUInt32LE(i+4);
+      if (name==='fmt ') {
+        assert.equal(clip.readUInt16LE(i+8),1,word);
+        assert.equal(clip.readUInt16LE(i+10),1,word);
+        assert.equal(clip.readUInt16LE(i+22),16,word);
+        rate=clip.readUInt32LE(i+12);
+      }
+      if (name==='data') data=clip.subarray(i+8,i+8+size);
+      i+=8+size+(size%2);
+    }
+    assert.ok(rate>0 && data && data.length/(2*rate)>.2,word);
+    let energy=0;
+    for(let i=0;i<data.length;i+=2) energy+=(data.readInt16LE(i)/32768)**2;
+    assert.ok(energy/(data.length/2)>.0001,word+' is silent');
+    hashes.add(createHash('sha256').update(data).digest('hex'));
+  }
+  assert.equal(hashes.size,WORDS.length);
 });
 
 test('letters fire immediately, wrong letters keep the prefix, the word ends on the final key',()=>{

@@ -1,33 +1,58 @@
 import { test, expect } from '@playwright/test';
+import { createServer, get } from 'node:http';
 
 const key = 'spelling-attack.orbital.v1';
+test.beforeEach(async({page})=>{
+  await page.addInitScript(()=>Object.defineProperty(window,'speechSynthesis',{
+    configurable:true, get(){throw new Error('The game accessed browser speech synthesis');},
+  }));
+});
+
 async function controlledVoice(page) {
   await page.addInitScript(() => {
     const controls = { calls: [], active: 0, maximum: 0, hold: false, late: null, finish: null };
     window.testVoice = controls;
-    class Voice extends EventTarget {
-      get speaking() { return controls.active > 0; }
-      getVoices() { return [{ name:'Test English',lang:'en-US',localService:true,default:true }]; }
-      speak(utterance) {
+    class Radio extends EventTarget {
+      paused=true;
+      ended=false;
+      duration=1;
+      play() {
+        this.paused=false;
+        this.ended=false;
         controls.active++;
         controls.maximum=Math.max(controls.active,controls.maximum);
-        controls.calls.push(utterance.text);
-        const start=utterance.onstart,end=utterance.onend;
-        controls.late=()=>{ start?.(); end?.(); };
+        controls.calls.push(this.src);
+        controls.late=()=>this.dispatchEvent(new Event('ended'));
         const done=()=>{
           if (controls.finish!==done) return;
-          controls.finish=null; controls.active--; end?.();
+          controls.finish=null; controls.active--;
+          this.paused=true; this.ended=true;
+          this.dispatchEvent(new Event('ended'));
         };
         controls.finish=done;
-        start?.(); if (!controls.hold) setTimeout(done,45);
+        if (!controls.hold) setTimeout(done,45);
+        return Promise.resolve();
       }
-      cancel() { controls.active=0; controls.finish=null; }
+      pause() {
+        if (this.paused) return;
+        this.paused=true; controls.active--; controls.finish=null;
+        this.dispatchEvent(new Event('pause'));
+      }
     }
-    Object.defineProperty(window,'speechSynthesis',{configurable:true,value:new Voice()});
-    Object.defineProperty(window,'SpeechSynthesisUtterance',{configurable:true,value:class {constructor(text) {this.text=text;}}});
+    window.Audio=Radio;
   });
 }
-const wordHeard = page=>page.evaluate(()=>window.testVoice.calls.at(-1).match(/^[a-z]+/i)[0].toLowerCase());
+async function observeRealRecordings(page) {
+  await page.addInitScript(()=>{
+    window.testVoice={calls:[]};
+    const play=HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play=function(){
+      window.testVoice.calls.push(this.src);
+      return play.call(this);
+    };
+  });
+}
+const wordHeard = page=>page.evaluate(()=>window.testVoice.calls.at(-1).match(/\/voice\/([a-z]+)\.wav$/)[1]);
 const ready = page=>expect(page.locator('#signal-label')).toHaveText('SIGNAL LOCKED');
 const launch = page=>page.getByRole('button',{name:'Launch mission'}).click();
 
@@ -98,7 +123,7 @@ test('a flight resumes its assigned word and letters in a keyboard-sized viewpor
 
 test('the full mission clears exactly twenty individual words and offers an untimed rematch', {tag:'@campaign'},async({page})=>{
   test.setTimeout(100_000);
-  await controlledVoice(page); await page.goto('./'); await launch(page);
+  await observeRealRecordings(page); await page.goto('./'); await launch(page);
   const heard=[];
   for (let i=0;i<20;i++) {
     await ready(page); const word=await wordHeard(page); heard.push(word);
@@ -119,17 +144,50 @@ test('the full mission clears exactly twenty individual words and offers an unti
   await expect(page.locator('#best')).toHaveText(saved.best.toLocaleString('en-US'));
 });
 
-test('a real bundled voice recovers from a failed asset load and runs entirely on the same origin',async({page})=>{
-  test.skip(!await page.evaluate(()=>typeof AudioContext==='function'),'Browser runtime has no audio output engine');
-  await page.addInitScript(()=>Object.defineProperty(window,'speechSynthesis',{configurable:true,value:undefined}));
-  let attempts=0;const requests=[];
-  page.on('request',req=>requests.push(req.url()));
-  await page.route('**/flite-slt.wasm',route=>++attempts===1?route.fulfill({status:503,body:''}):route.continue());
-  await page.goto('./'); expect(attempts).toBe(0); await launch(page);
-  await expect(page.getByRole('heading',{name:'Reconnect audio'})).toBeVisible();
-  await page.getByRole('button',{name:'Retry audio'}).click(); await ready(page);
-  expect(attempts).toBe(2);
-  expect(requests.filter(url=>/^https?:/.test(url)).every(url=>new URL(url).origin==='http://127.0.0.1:4180')).toBe(true);
+test('a failed word recording pauses the flight and retry plays that same file from the site',async({page,baseURL})=>{
+  test.skip(!await page.evaluate(()=>new Audio().canPlayType('audio/wav')),'Browser runtime has no WAV decoder');
+  await observeRealRecordings(page);
+  let available=false;
+  const attempts=[],requests=[];
+  const preview=new URL(baseURL);
+  // Native WebKit media requests can bypass Playwright's route interception.
+  // Serve a real HTTP failure, then forward the identical URL to the static preview.
+  const server=createServer((request,response)=>{
+    if (/\/voice\/[a-z]+\.wav$/.test(request.url)) {
+      attempts.push(request.url);
+      if (!available) {
+        response.writeHead(503,{'Cache-Control':'no-store'}).end();
+        return;
+      }
+    }
+    const upstream=get({hostname:preview.hostname,port:preview.port,path:request.url,headers:request.headers},result=>{
+      response.writeHead(result.statusCode,result.headers);
+      result.pipe(response);
+    });
+    upstream.on('error',()=>response.destroy());
+    response.on('close',()=>upstream.destroy());
+  });
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
+  try {
+    const origin='http://127.0.0.1:'+server.address().port;
+    page.on('request',req=>requests.push(req.url()));
+    await page.goto(origin+preview.pathname); expect(attempts).toHaveLength(0); await launch(page);
+    await expect(page.getByRole('heading',{name:'Reconnect audio'})).toBeVisible({timeout:15000});
+    expect(attempts.length).toBeGreaterThan(0);
+    available=true;
+    await page.getByRole('button',{name:'Retry audio'}).click(); await ready(page);
+    expect(attempts.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(attempts).size).toBe(1);
+    const word=await wordHeard(page);
+    await page.getByRole('button',{name:'Hear word again'}).click(); await ready(page);
+    expect(await wordHeard(page)).toBe(word);
+    await page.locator('#answer').fill(word);
+    await expect(page.locator('#clears')).toHaveText('1 / 20 cleared');
+    expect(requests.filter(url=>/^https?:/.test(url)).every(url=>new URL(url).origin===origin)).toBe(true);
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
 });
 
 test('software 3D remains playable and an expired approach consumes the last shield', {tag:'@campaign'},async({page})=>{

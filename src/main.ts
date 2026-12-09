@@ -1,6 +1,6 @@
 import './style.css';
 import { GameAudio } from './audio';
-import { WORDS, PACES, WAVE_COUNT, MAX_SHIELDS, breach, cleared, cueFor, fireLetter, isFlying,
+import { WORDS, PACES, WAVE_COUNT, MAX_SHIELDS, breach, cleared, fireLetter, isFlying,
   newFlight, target, timeLimit, wave, type Flight, type Pace } from './game';
 import { loadPilot, savePilot } from './save';
 import { SpaceScene } from './scene';
@@ -139,7 +139,7 @@ function speak() {
   phase='loading'; toastUntil=0;
   status('TUNING IN','Acquiring the next transmission…');
   const current=()=>serial===speechSerial && !modal && flight?.pending[0]===id;
-  void audio.say(cueFor(id),()=>{
+  void audio.playWord(WORDS[id],()=>{
     if (!current()) return;
     phase='speaking'; status('TRANSMITTING','Listen to the highlighted ship.');
   }).then(heard=>{
