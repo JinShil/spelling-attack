@@ -1,207 +1,287 @@
-import type { Landmark } from './game.ts';
+import { formation, timeLimit, type Flight } from './game';
+import { makeAsteroid, makeInterceptor, makeRaider, type Vec3 } from './models';
+import { pose, project, Renderer, toWorld, type Lens, type Object3D, type Point, type Pose } from './renderer';
 
-export interface BattlePicture {
-  actors: { id: number; sprite: number }[];
-  progress: number;
+export interface View {
+  flight: Flight | null;
   speaking: boolean;
-  resolved: boolean;
-  finalWave: boolean;
-  armor: { total: number; left: number };
+  locked: boolean;
+  paused: boolean;
+  reduced: boolean;
 }
-interface Point { x: number; y: number }
-interface Burst extends Point { time: number; duration: number; hit: boolean; sprite: number }
-// Centerline of the painted road, in fractions of the original panorama.
-const road = [[0, 1.04], [0.13, 0.986], [0.24, 0.86], [0.34, 0.79], [0.46, 0.725], [0.57, 0.69], [0.71, 0.675], [0.855, 0.655], [1, 0.655]];
+interface Particle { p: Vec3; v: Vec3; life: number; max: number; color: string }
+interface Bolt { from: Vec3; to: Vec3; life: number }
+interface Track { at: Vec3; age: number }
+const clamp = (n: number, low: number, high: number) => Math.max(low, Math.min(high,n));
+const mix = (a: number, b: number, t: number) => a+(b-a)*t;
+function lerp(a: Vec3, b: Vec3, t: number): Vec3 { return [mix(a[0],b[0],t),mix(a[1],b[1],t),mix(a[2],b[2],t)]; }
+function anchor(lens: Lens, x: number, y: number, z: number): Vec3 {
+  return [(x-.5)*lens.w*z/lens.f,(.5-y)*lens.h*z/lens.f,z];
+}
+const cyan = '#73edff', orange = '#ff8247';
 
-export class Scene {
-  private ctx: CanvasRenderingContext2D;
-  private atlas = new Image();
-  private width = 1;
-  private height = 1;
-  private dpr = 1;
-  private elapsed = 0;
-  private previous = 0;
-  private caller: Point = { x: 0, y: 0 };
-  private gate: Point = { x: 0, y: 0 };
-  private burst?: Burst;
-  private approaches = new Map<number, number>();
-  battle: BattlePicture | null = null;
-  village: Landmark[] = [];
-  reduced = false;
-  set sunrise(visible: boolean) {
-    this.ctx.canvas.parentElement!.classList.toggle('daybreak', visible);
-  }
-  onFrame: (seconds: number) => void = () => {};
+export class SpaceScene {
+  private renderer: Renderer;
+  private sky: CanvasRenderingContext2D;
+  private fx: CanvasRenderingContext2D;
+  private lens: Lens = { w: 1, h: 1, f: 1 };
+  private ratio = 0;
+  private age = 0;
+  private lastMode = '';
+  private hero = makeInterceptor();
+  private raiders = [0,1,2].map(makeRaider);
+  private rocks = [432,618,912,43].map(makeAsteroid);
+  private stars = Array.from({length: 96}, (_,i) => {
+    const a = i * 2.399963;
+    return { x: Math.cos(a)*(3+(i*31%41)), y: Math.sin(a)*(3+(i*17%27)), offset:(i*13.7)%80 };
+  });
+  private positions = new Map<number, Track>();
+  private player: Pose = pose([0,-1,5],0,0,0,1);
+  private focus?: { id: number; at: Vec3; size: number };
+  private bolts: Bolt[] = [];
+  private particles: Particle[] = [];
+  private ring?: { at: Vec3; life: number; color: string; points: number };
+  private flash = 0;
+  private impact = 0;
+  private muzzle = 1;
+  private lastDraw = -1;
+  private wasPaused = false;
 
-  constructor(canvas: HTMLCanvasElement) {
-    this.ctx = canvas.getContext('2d')!;
-    this.atlas.src = import.meta.env.BASE_URL + 'art/sprites.webp';
-    const resize = () => {
-      this.width = Math.max(1, canvas.clientWidth);
-      this.height = Math.max(1, canvas.clientHeight);
-      this.dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.round(this.width * this.dpr);
-      canvas.height = Math.round(this.height * this.dpr);
-    };
-    new ResizeObserver(resize).observe(canvas);
-    resize();
-    requestAnimationFrame(this.frame);
-  }
-
-  celebrate(index: number, hit = false) {
-    this.burst = { ...this.caller, time: 0, duration: this.reduced ? 0.25 : 0.8, hit, sprite: index };
-  }
-
-  private frame = (now: number) => {
-    const dt = this.previous ? Math.min((now - this.previous) / 1000, 0.15) : 0;
-    this.previous = now;
-    if (!document.hidden) {
-      this.onFrame(dt);
-      if (!this.reduced) this.elapsed += dt;
-      const ctx = this.ctx;
-      ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-      ctx.clearRect(0, 0, this.width, this.height);
-      ctx.imageSmoothingEnabled = false;
-      this.drawVillage();
-      if (this.battle) this.drawAttackers(this.battle, dt);
-      else this.approaches.clear();
-      this.drawFireflies();
-      if (this.burst) this.drawBurst(dt);
-    }
-    requestAnimationFrame(this.frame);
-  };
-
-  private sprite(index: number, x: number, foot: number, size: number) {
-    if (!this.atlas.naturalWidth) return;
-    const cell = this.atlas.naturalWidth / 4;
-    this.ctx.drawImage(this.atlas, Math.round(index % 4 * cell), Math.round(Math.floor(index / 4) * cell),
-      Math.floor(cell), Math.floor(cell), Math.round(x - size / 2), Math.round(foot - size), size, size);
+  constructor(private dust: HTMLCanvasElement, private meshes: HTMLCanvasElement, private effects: HTMLCanvasElement) {
+    this.sky = dust.getContext('2d')!;
+    this.fx = effects.getContext('2d')!;
+    this.renderer = new Renderer(meshes);
   }
 
-  private drawVillage() {
-    const { width: w, height: h } = this;
-    for (const [bank, start] of [['West', 0.055], ['East', 0.72]] as const) {
-      const buildings = this.village.filter(b => b.bank === bank).slice(-4);
-      buildings.forEach((building, i) => {
-        const size = Math.max(22, Math.min(w * 0.052, h * 0.12));
-        this.sprite(building.sprite, w * (start + i * 0.061), h * (0.94 - i % 2 * 0.027), size);
-      });
+  shoot() {
+    if (!this.focus) return;
+    this.muzzle *= -1;
+    this.bolts.push({ from: toWorld(this.player,[this.muzzle*.72,.04,-.15]), to: [...this.focus.at], life: .22 });
+    this.flash = .16;
+    this.burst(this.focus.at, 6, 2.5, cyan);
+  }
+  destroy(points: number) {
+    if (!this.focus) return;
+    this.burst(this.focus.at, 42, 6.5, orange);
+    this.burst(this.focus.at, 16, 5, cyan);
+    this.ring = { at: [...this.focus.at], life: .65, color: orange, points };
+    this.positions.delete(this.focus.id);
+    this.focus = undefined;
+  }
+  hitShield() {
+    this.impact = .55;
+    if (this.focus) {
+      this.burst(this.focus.at, 26, 5, orange);
+      this.positions.delete(this.focus.id);
+      this.focus = undefined;
     }
   }
-
-  private drawFireflies() {
-    const ctx = this.ctx;
-    for (let i = 1; i <= 23; i++) {
-      const baseX = ((i * 79.31) % 101) / 101;
-      const baseY = 0.38 + (i * 37 % 59) / 105;
-      const t = this.elapsed * (0.2 + i % 3 * 0.1) + i * 2.5;
-      const x = this.width * baseX + 7 * Math.sin(t);
-      const y = this.height * baseY + 5 * Math.cos(t * 1.2);
-      ctx.globalAlpha = 0.25 + (Math.sin(t * 2) + 1) * 0.26;
-      ctx.fillStyle = '#ffc665';
-      ctx.fillRect(Math.round(x), Math.round(y), i % 4 === 0 ? 3 : 2, 2);
-    }
-    ctx.globalAlpha = 1;
+  reset() {
+    this.positions.clear(); this.focus = undefined; this.ring = undefined;
+    this.particles = []; this.bolts = []; this.impact = this.flash = 0;
   }
-
-  private drawAttackers(pic: BattlePicture, dt: number) {
-    const { ctx, width: w, height: h } = this;
-    const scale = Math.max(w / 1672, h / 941);
-    const imageW = 1672 * scale, imageH = 941 * scale;
-    const left = (w - imageW) * (window.innerWidth <= 700 ? 0.84 : 0.50);
-    const top = (h - imageH) * 0.65;
-    this.gate = { x: Math.min(w * .95, left + imageW * .855), y: top + imageH * .655 };
-    if (pic.finalWave) {
-      const size = Math.min(w * 0.15, h * 0.23, 132);
-      const x = w * 0.73, y = h * 0.37 + Math.sin(this.elapsed) * 3;
-      ctx.globalAlpha = 0.76;
-      this.sprite(14, x, y, size);
-      ctx.globalAlpha = 1;
-      const block = size * 0.12;
-      for (let i = 0; i < pic.armor.total; i++) {
-        ctx.fillStyle = i < pic.armor.left ? '#c9aff5' : '#33334e';
-        ctx.fillRect(x + (i - pic.armor.total / 2) * (block + 2), y + 2, block, 3);
-      }
-      ctx.strokeStyle = '#ffe4a3';
-      ctx.lineWidth = 2;
-      for (let i = pic.armor.left; i < pic.armor.total; i++) {
-        const dx = x - size * 0.24 + i * size * 0.09;
-        ctx.beginPath(); ctx.moveTo(dx, y - size * 0.66); ctx.lineTo(dx - 3, y - size * 0.58);
-        ctx.lineTo(dx + 2, y - size * 0.54); ctx.stroke();
-      }
-    }
-    for (const id of this.approaches.keys()) if (!pic.actors.some(a => a.id === id)) this.approaches.delete(id);
-    for (let i = pic.actors.length - 1; i >= 0; i--) {
-      const { id, sprite } = pic.actors[i];
-      const active = i === 0 && !pic.resolved;
-      const goal = active ? 0.28 + 0.72 * pic.progress : 0.24 - (i + Number(pic.resolved)) * 0.09;
-      const last = this.approaches.get(id) ?? Math.max(0, goal - 0.13);
-      const approach = this.reduced ? goal : last + (goal - last) * Math.min(1, dt * 4.8);
-      this.approaches.set(id, approach);
-      const x = w * 0.04 + (this.gate.x - w * 0.04) * approach;
-      const mapX = (x - left) / imageW;
-      const segment = Math.max(1, road.findIndex(p => p[0] >= mapX));
-      const [ax, ay] = road[segment - 1], [bx, by] = road[segment];
-      const pathY = top + imageH * (ay + (by - ay) * (mapX - ax) / (bx - ax));
-      const y = Math.min(h * .96, pathY) - i * h * 0.038;
-      const size = Math.max(26, Math.min(w * (active ? 0.17 : 0.115), h * (active ? 0.31 : 0.22), active ? 128 : 86));
-      ctx.fillStyle = '#07101b99';
-      ctx.beginPath(); ctx.ellipse(x, y - 2, size * 0.46, size * 0.09, 0, 0, 2 * Math.PI); ctx.fill();
-      if (active) {
-        this.caller = { x, y: y - size * 0.45 };
-        const light = ctx.createLinearGradient(x, y - size * 1.55, x, y);
-        light.addColorStop(0, '#ffdf8b00'); light.addColorStop(1, '#ffcf6580');
-        ctx.fillStyle = light;
-        ctx.beginPath(); ctx.moveTo(x - size * 0.2, y - size * 1.6); ctx.lineTo(x + size * 0.2, y - size * 1.6);
-        ctx.lineTo(x + size * 0.55, y); ctx.lineTo(x - size * 0.55, y); ctx.closePath(); ctx.fill();
-        ctx.lineWidth = 2; ctx.strokeStyle = '#ffdc82';
-        ctx.beginPath(); ctx.ellipse(x, y, size * 0.57, size * 0.10, 0, 0, Math.PI * 2); ctx.stroke();
-        ctx.shadowColor = '#ffe196'; ctx.shadowBlur = 8;
-      }
-      const bob = this.reduced ? 0 : Math.abs(Math.sin(this.elapsed * (i === 0 ? 4 : 2.8) + i)) * 4;
-      this.sprite(sprite, x, y - bob, size);
-      ctx.shadowBlur = 0;
-      if (active) this.drawMarker(x, y - size - 13, pic.speaking);
+  private burst(p: Vec3, count: number, speed: number, color: string) {
+    for (let i=0;i<count;i++) {
+      const v: Vec3 = [Math.random()-.5, Math.random()-.5, Math.random()-.5];
+      const length = Math.hypot(...v) || 1, magnitude = (.4+.6*Math.random())*speed / length;
+      const life = .25+Math.random()*.52;
+      this.particles.push({ p: [...p], v: v.map(x => x*magnitude) as Vec3, life, max: life, color });
     }
   }
-
-  private drawMarker(x: number, y: number, speaking: boolean) {
-    const ctx = this.ctx;
-    ctx.fillStyle = '#142134'; ctx.strokeStyle = '#efc875'; ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.roundRect(x - 15, y - 11, 30, 22, 6); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = '#ffe49d';
-    for (let i = -2; i <= 2; i++) {
-      const height = speaking ? 5 + (1 + Math.sin(this.elapsed * 14 + i * 1.6)) * 4 : 11 - Math.abs(i) * 3;
-      ctx.fillRect(x + i * 4 - 1, y - height / 2, 2, height);
+  private resize() {
+    const w=this.dust.clientWidth, h=this.dust.clientHeight;
+    const ratio = Math.min(devicePixelRatio || 1, this.renderer.hardware ? 1.75 : 1.3);
+    if (!w || !h) return;
+    if (w===this.lens.w && h===this.lens.h && this.ratio===ratio) return;
+    this.ratio = ratio;
+    for (const c of [this.dust,this.meshes,this.effects]) {
+      c.width=Math.max(1,Math.round(w*ratio)); c.height=Math.max(1,Math.round(h*ratio));
     }
+    for (const ctx of [this.sky,this.fx]) ctx.setTransform(ratio,0,0,ratio,0,0);
+    this.lens={ w,h,f:Math.min(h*.99,w*1.38) };
+    this.positions.clear();
+  }
+  render(now: number, view: View) {
+    // Flat shading remains affordable on phones that fall back to the CPU.
+    const step = view.reduced || !this.renderer.hardware ? 1/30 : 1/60;
+    if (this.lastDraw >= 0 && now-this.lastDraw < step-.001) return;
+    const dt = view.paused ? 0 : this.lastDraw<0 ? 0 : Math.min(.08,now-this.lastDraw);
+    this.lastDraw=now;
+    const previousLens=this.lens;
+    this.resize();
+    const l=this.lens, menu=!view.flight;
+    const mode=menu?'menu':'flight';
+    if (this.wasPaused && view.paused && mode===this.lastMode && previousLens===l) return;
+    this.wasPaused=view.paused;
+    if (mode!==this.lastMode) { this.reset(); this.lastMode=mode; }
+    this.age += dt*(view.reduced ? .12 : 1);
+    this.sky.clearRect(0,0,l.w,l.h); this.fx.clearRect(0,0,l.w,l.h);
+    const objects: Object3D[] = [];
+    this.starfield(menu);
+    this.asteroids(objects,menu);
+    if (menu) this.showcase(objects);
+    else this.squad(objects,view.flight!,dt,view.locked);
+    this.thrusters();
+    objects.push({ ...this.player, mesh:this.hero });
+    this.renderer.draw(l,objects,this.fx);
+    this.effectsFrame(dt,view.reduced);
+    if (!menu && this.focus && view.locked) this.reticle(view.speaking);
+    this.flash=Math.max(0,this.flash-dt); this.impact=Math.max(0,this.impact-dt);
   }
 
-  private drawBurst(dt: number) {
-    const b = this.burst!;
-    b.time += dt;
-    const p = b.time / b.duration;
-    if (p >= 1) { this.burst = undefined; return; }
-    const ctx = this.ctx;
-    ctx.globalAlpha = 1 - p;
-    ctx.strokeStyle = b.hit ? '#ff897a' : '#ffe39b';
-    ctx.lineWidth = 4 * (1 - p) + 1;
-    ctx.beginPath(); ctx.arc(b.x, b.y, 10 + p * (this.reduced ? 22 : 92), 0, Math.PI * 2); ctx.stroke();
-    if (!this.reduced) {
-      if (!b.hit && p < 0.45) {
-        const travel = p / 0.45;
-        const x = this.gate.x + (b.x - this.gate.x) * travel;
-        const y = this.gate.y + (b.y - this.gate.y) * travel - Math.sin(travel * Math.PI) * this.height * 0.12;
-        ctx.fillStyle = '#fff1ba'; ctx.shadowColor = '#ffc457'; ctx.shadowBlur = 14;
-        ctx.beginPath(); ctx.arc(x, y, 6, 0, 2 * Math.PI); ctx.fill(); ctx.shadowBlur = 0;
-      }
-      for (let i = 0; i < 18; i++) {
-        const angle = i * 2.4;
-        const distance = p * (34 + (i * 17 % 76));
-        ctx.fillStyle = i % 2 ? '#ffcd6c' : '#bde2ef';
-        ctx.fillRect(b.x + Math.cos(angle) * distance, b.y + Math.sin(angle) * distance + 18 * p * p, 4, 4);
-      }
-      if (!b.hit) this.sprite(b.sprite, b.x + (this.width * 0.78 - b.x) * p, b.y - Math.sin(p * Math.PI) * this.height * 0.18, 50 * (1 - p) + 8);
+  private starfield(menu: boolean) {
+    const ctx=this.sky,l=this.lens;
+    ctx.lineWidth=1.2;
+    for (const star of this.stars) {
+      const z=85-((star.offset+this.age*(menu ? .65 : 7.4))%80);
+      const p=project(l,[star.x,star.y,z]);
+      if (p.x<0 || p.x>l.w || p.y<0 || p.y>l.h) continue;
+      const end=project(l,[star.x,star.y,z+(menu ? .05 : .73)]);
+      ctx.globalAlpha=clamp((80-z)/75,.12,.68);
+      ctx.strokeStyle='#b7d9ff'; ctx.fillStyle='#eaf6ff';
+      ctx.beginPath(); ctx.moveTo(p.x,p.y); ctx.lineTo(end.x,end.y); ctx.stroke();
+      ctx.fillRect(p.x,p.y,z<30?1.5:.85,z<30?1.5:.85);
     }
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha=1;
+  }
+  private asteroids(objects: Object3D[], menu: boolean) {
+    const l=this.lens, t=this.age, narrow=l.w/l.h<.9;
+    const layout=[[.94,.70,21,1.0],[.566,.31,42,.6],[.492,.70,22,.50],[.705,.72,38,.36]];
+    layout.forEach(([x,y,z,size],i) => {
+      const speed=menu?.26:1.35;
+      const depth=menu?z:z-(t*speed+i*2)%15+2;
+      const px=menu ? (narrow ? [.96,.16,.125,.84][i] : x) : [.954,.76,.055,.2][i];
+      const py=menu && narrow ? [.31,.14,.22,.30][i] : y;
+      const at=anchor(l,px,py,z);
+      at[2]=depth; at[1]+=Math.sin(t*.18+i)*.13;
+      objects.push({ ...pose(at,.7+i*.8+t*.055,i+t*.11,i*.9+t*.055,size), mesh:this.rocks[i] });
+    });
+  }
+  private showcase(objects: Object3D[]) {
+    const l=this.lens,t=this.age, mobile=l.w<720&&l.h>l.w;
+    const x=mobile?.59:.737, y=mobile?.245:.466;
+    const at=anchor(l,x, y+Math.sin(t*.58)*.007,8.5);
+    const wanted=mobile?Math.min(l.w*.63,l.h*.30):Math.min(l.w*.394,l.h*.64);
+    this.player=pose(at,-.58+Math.sin(t*.32)*.045,1.02+Math.sin(t*.22)*.09,-.25+Math.sin(t*.31)*.07,wanted*8.5/l.f/2.8);
+    for (let i=0;i<3;i++) {
+      const p=anchor(l,(mobile?.19:.60)+i*.057, (mobile?.20:.25)-i*.029, 30+i*3);
+      objects.push({ ...pose(p,-.65,.97,.3,.57-i*.05),mesh:this.raiders[i] });
+    }
+  }
+  private squad(objects: Object3D[], flight: Flight, dt: number, locked: boolean) {
+    const l=this.lens,t=this.age, mobile=l.w/l.h<1;
+    const ids=formation(flight);
+    const progress=clamp(1-flight.remaining/timeLimit(flight),0,1);
+    for (const id of this.positions.keys()) if (!ids.includes(id)) this.positions.delete(id);
+    this.focus=undefined;
+    for (const [i,id] of ids.entries()) {
+      const lead=i===0, lane=Math.sin(id*2.41+1), drift=Math.sin(t*.68+id);
+      const track=this.positions.get(id), age=(track?.age ?? 0)+dt;
+      const depth=lead ? mix(22,6.8,progress**1.14)
+        : [0,26,29,33,36][i]+12*Math.exp(-age/8)+Math.sin(t*.44+id)*.55;
+      const x=lead ? .50+(lane*.135+drift*.05)*(1-progress) : [0,.235,.762,.35,.65][i]+drift*.034;
+      const y=lead?mix(.40,.57,progress)+Math.sin(t*.49+id)*.015:[0,.30,.335,.225,.225][i]+Math.sin(t*.51+id)*.014;
+      const goal=anchor(l,x,y,depth);
+      let at=track?.at;
+      if (!at) at=lerp(goal,anchor(l,.5+(x-.5)*.68,y-.045,depth+5),.82);
+      at=lerp(at,goal,1-Math.exp(-dt*(lead?4.5:2.8)));
+      this.positions.set(id,{at,age});
+      const size = mobile ? 1.31 : 1.57;
+      const rot=pose(at,.70+Math.sin(t*.78+id)*.13,Math.PI+.37*Math.sin(t*.46+id),.23*Math.sin(t*.72+id),size);
+      objects.push({ ...rot,mesh:this.raiders[id%3],flash:lead&&locked?this.flash/.16:0 });
+      if (lead&&locked) this.focus={id,at,size};
+      const p=project(l,at), rr=clamp(l.f*size/at[2]*.8,6,70);
+      this.glow(this.sky,p,rr*1.45,'rgba(255,78,36,.18)');
+    }
+    const aim=this.focus ? project(l,this.focus.at).x/l.w-.5 : 0;
+    const z=5.1, desired=Math.min(l.w*(mobile ? .34 : .23),l.h*.29);
+    const consoleHeight=l.h<550 || mobile ? 87 : 124;
+    const y=Math.min(l.h*.735,l.h-consoleHeight-desired*.56)/l.h;
+    const at=anchor(l,.5+aim*.15,y+Math.sin(t*1.45)*.003,z);
+    this.player=pose(at,-.30,-aim*.58,-aim*.8+Math.sin(t*.73)*.027,desired*z/l.f/2.3);
+  }
+  private glow(ctx: CanvasRenderingContext2D, p: Point, radius: number, color: string) {
+    const gradient=ctx.createRadialGradient(p.x,p.y,0,p.x,p.y,radius);
+    gradient.addColorStop(0,color); gradient.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle=gradient; ctx.fillRect(p.x-radius,p.y-radius,radius*2,radius*2);
+  }
+  private thrusters() {
+    const l=this.lens,ctx=this.sky,p=this.player;
+    ctx.save(); ctx.globalCompositeOperation='lighter';
+    for (const side of [-1,1]) {
+      const nozzle=toWorld(p,[side*.36,-.015,-1.22]);
+      const a=project(l,nozzle);
+      const tail=project(l,toWorld(p,[side*.36,-.03,-2.18-.085*Math.sin(this.age*22+side)]));
+      const dx=tail.x-a.x,dy=tail.y-a.y, len=Math.hypot(dx,dy)||1;
+      const radius=clamp(l.f*p.size*.104/nozzle[2],1,32);
+      const nx=-dy/len*radius, ny=dx/len*radius;
+      const gradient=ctx.createLinearGradient(a.x,a.y,tail.x,tail.y);
+      gradient.addColorStop(0,'#eaffff'); gradient.addColorStop(.20,'rgba(62,228,255,.96)');
+      gradient.addColorStop(.56,'rgba(39,135,255,.64)'); gradient.addColorStop(1,'rgba(33,104,255,0)');
+      ctx.fillStyle=gradient;
+      ctx.beginPath(); ctx.moveTo(a.x+nx,a.y+ny);
+      ctx.quadraticCurveTo(a.x+dx*.52+nx*.8,a.y+dy*.52+ny*.8,tail.x,tail.y);
+      ctx.quadraticCurveTo(a.x+dx*.42-nx*.8,a.y+dy*.42-ny*.8,a.x-nx,a.y-ny); ctx.fill();
+      this.glow(ctx,a,radius*3.8,'rgba(42,183,255,.76)');
+    }
+    ctx.restore();
+  }
+  private effectsFrame(dt: number, reduced: boolean) {
+    const ctx=this.fx,l=this.lens;
+    ctx.save(); ctx.globalCompositeOperation='lighter';
+    for (const bolt of this.bolts) {
+      const t=1-bolt.life/.22, a=project(l,lerp(bolt.from,bolt.to,clamp(t*1.4-.36,0,.985)));
+      const b=project(l,lerp(bolt.from,bolt.to,clamp(t*1.4+.07,0,1)));
+      ctx.strokeStyle='#38cafa'; ctx.lineWidth=5; ctx.globalAlpha=.68;
+      ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
+      ctx.lineWidth=1.8; ctx.strokeStyle='#edffff'; ctx.globalAlpha=1; ctx.stroke(); bolt.life-=dt;
+    }
+    this.bolts=this.bolts.filter(b=>b.life>0);
+    for (const p of this.particles) {
+      const start=project(l,p.p);
+      for(let i=0;i<3;i++) p.p[i]+=p.v[i]*dt;
+      const end=project(l,[p.p[0]+p.v[0]*.018,p.p[1]+p.v[1]*.018,p.p[2]+p.v[2]*.018]);
+      ctx.globalAlpha=clamp(p.life/p.max,0,1); ctx.strokeStyle=p.color; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.moveTo(start.x,start.y); ctx.lineTo(end.x+.5,end.y+.5); ctx.stroke(); p.life-=dt;
+    }
+    this.particles=this.particles.filter(p=>p.life>0);
+    if (this.ring) {
+      const r=this.ring,p=project(l,r.at),t=1-r.life/.65;
+      const radius=(.22+t*1.9)*l.f/r.at[2];
+      ctx.globalAlpha=1-t; ctx.strokeStyle=r.color; ctx.lineWidth=1.5*(1-t)+.3;
+      ctx.beginPath(); ctx.arc(p.x,p.y,radius,0,Math.PI*2); ctx.stroke();
+      this.glow(ctx,p,radius*1.2,'rgba(255,136,46,.58)');
+      ctx.fillStyle='#ffe9bf'; ctx.textAlign='center'; ctx.font='700 20px Barlow, sans-serif';
+      ctx.fillText('+'+r.points,p.x,p.y-18-28*t);
+      r.life-=dt; if (r.life<=0) this.ring=undefined;
+    }
+    ctx.restore();
+    if (this.impact>0) {
+      ctx.strokeStyle='rgba(255,103,61,'+(this.impact*(reduced?.35:.8))+')'; ctx.lineWidth=5;
+      ctx.strokeRect(2,2,l.w-4,l.h-4);
+    }
+  }
+  private reticle(speaking: boolean) {
+    const ctx=this.fx,l=this.lens,f=this.focus!;
+    const p=project(l,f.at), room=Math.min(l.w*.26,l.h*.22);
+    const r=clamp(l.f*f.size*1.55/f.at[2]+7,24,room);
+    const color=speaking?'#fff5ca':cyan;
+    ctx.save(); ctx.strokeStyle=color; ctx.lineWidth=1.5;
+    ctx.shadowColor='rgba(0,12,19,.9)'; ctx.shadowBlur=3;
+    for (const x of [-1,1]) for (const y of [-1,1]) {
+      ctx.beginPath(); ctx.moveTo(p.x+x*r,p.y+y*(r*.74-8)); ctx.lineTo(p.x+x*r,p.y+y*r*.74);
+      ctx.lineTo(p.x+x*(r-8),p.y+y*r*.74); ctx.stroke();
+    }
+    ctx.shadowBlur=0; ctx.font='700 11px Barlow, sans-serif'; ctx.textAlign='center'; ctx.textBaseline='bottom';
+    const label=speaking?'TRANSMITTING':'TARGET LOCK', width=ctx.measureText(label).width+24;
+    const y=p.y-r*.74-8;
+    ctx.fillStyle='rgba(2,14,26,.88)'; ctx.fillRect(p.x-width/2-3,y-14,width+6,17);
+    ctx.fillStyle=color; ctx.fillText(label,p.x+7,y+1);
+    const gx=p.x-width/2+6;
+    for(let i=0;i<4;i++) {
+      const bar=speaking?3+5*Math.abs(Math.sin(this.age*13+i*1.4)):3+(i%3)*2;
+      ctx.fillRect(gx+i*2.5,y-5-bar/2,1.3,bar);
+    }
+    ctx.restore();
   }
 }

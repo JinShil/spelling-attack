@@ -1,103 +1,82 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { breach, cast, cleared, difficulty, newRun, normalizeWord, parseWords, placeLandmark,
-  promptFor, retryWave, spriteFor, starterList } from '../src/game.ts';
+import { WORDS, WAVE_SIZE, PACES, breach, cleared, cueFor, fireLetter, formation, isFlying, newFlight, target, timeLimit, wave } from '../src/game.ts';
+import { loadPilot, savePilot } from '../src/save.ts';
 
-const list = text => ({ name: 'Test list', words: parseWords(text) });
-const inOrder = () => 0.999;
-
-test('imports ordinary text and spreadsheet rows, combines clues and keeps punctuation distinct', () => {
-  const words = parseWords('\ufeff House \r\nHOUSE\tThe house has a roof.\r\n\r\n  can’t \ncan\'t\ncant\nice cream\n');
-  assert.deepEqual(words.map(w => w.spelling), ['House', 'can’t', 'cant', 'ice cream']);
-  assert.equal(words[0].sentence, 'The house has a roof.');
-  assert.equal(normalizeWord('  CAN’T '), "can't");
-  assert.deepEqual(parseWords(' \n\t '), []);
-  assert.throws(() => newRun(list('')), /at least one word/);
-});
-
-test('arbitrary words are playable and homophones receive distinct spoken context', () => {
-  assert.equal(starterList.words.length, 15);
-  assert.notEqual(spriteFor('knight'), spriteFor('night'));
-  assert.equal(spriteFor('photosynthesis'), 15);
-  assert.match(promptFor(list('knight').words[0]), /armor/);
-  assert.match(promptFor(list('night').words[0]), /Stars/);
-  assert.equal(promptFor(list('night\tIt was a cold night.').words[0]), 'night. It was a cold night.');
-  assert.equal(promptFor(list('__proto__').words[0]), '__proto__');
-});
-
-test('a one-word list needs a correct cast and earns exactly one building', () => {
-  const deck = list('can’t');
-  const run = newRun(deck);
-  const village = [];
-  assert.equal(cast(run, deck, ''), 'ignored');
-  assert.equal(cast(run, deck, 'cant'), 'wrong');
-  assert.equal(cleared(run), 0);
-  assert.equal(run.shields, 3);
-  assert.equal(cast(run, deck, " CAN'T "), 'correct');
-  assert.equal(run.streak, 0);
-  assert.equal(run.phase, 'building');
-  placeLandmark(run, village, 'East');
-  placeLandmark(run, village, 'West');
-  assert.equal(run.phase, 'victory');
-  assert.equal(village.length, 1);
-  assert.equal(village[0].bank, 'East');
-  assert.equal(cleared(run), 1);
-  assert.equal(run.misses[0].attempt, 'cant');
-});
-
-test('a 40-word siege becomes harder, serves every entry and awards eight landmarks', () => {
-  const deck = list(Array.from({ length: 40 }, (_, i) => 'spell ' + i).join('\n'));
-  const run = newRun(deck, () => 0.3);
-  assert.notDeepEqual(run.order, deck.words.map((_, i) => i));
-  const seen = new Set();
-  const tiers = new Set();
-  const village = [];
-  while (run.phase !== 'victory') {
-    const index = run.pending[0];
-    assert.ok(!seen.has(index));
-    seen.add(index);
-    tiers.add(difficulty(run, deck.words[index]).attackers);
-    assert.equal(cast(run, deck, deck.words[index].spelling), 'correct');
-    if (run.phase === 'building') placeLandmark(run, village, 'West');
+function spell(flight) {
+  const word=target(flight);
+  for (let i=flight.prefix.length;i<word.length;i++) {
+    assert.equal(fireLetter(flight,word[i]),i===word.length-1?'destroyed':'hit');
   }
-  assert.equal(seen.size, 40);
-  assert.deepEqual([...tiers], [1, 2, 3]);
-  assert.equal(cleared(run), 40);
-  assert.equal(run.best, 40);
-  assert.equal(village.length, 8);
+}
+
+test('every flight shuffles the same twenty simple words exactly once',()=>{
+  assert.equal(WORDS.length,20);
+  assert.equal(new Set(WORDS).size,20);
+  assert.ok(WORDS.every(word=>/^[a-z]{3,4}$/.test(word)));
+  const a=newFlight('pilot',()=>.1), b=newFlight('pilot',()=>.78);
+  assert.notDeepEqual(a.pending,b.pending);
+  assert.deepEqual([...a.pending].sort((x,y)=>x-y),WORDS.map((_,i)=>i));
+  assert.ok(formation(a).length>1);
+  assert.match(cueFor(WORDS.indexOf('sun')),/sky/i);
 });
 
-test('breaches return the word, preserve earlier checkpoints and restore only the failed wave', () => {
-  const deck = list('house\nnight\ncompass\nstar\nblue\nlantern\nwindmill');
-  const run = newRun(deck, inOrder);
-  const village = [];
-  for (const word of deck.words.slice(0, 5)) cast(run, deck, word.spelling);
-  placeLandmark(run, village, 'West');
-  breach(run, 'laterne');
-  assert.deepEqual(run.pending, [6, 5]);
-  assert.equal(cleared(run), 5);
-  cast(run, deck, 'windmill');
-  breach(run, ''); breach(run, '');
-  assert.equal(run.phase, 'defeat');
-  const restored = JSON.parse(JSON.stringify(run));
-  retryWave(restored);
-  assert.equal(restored.shields, 3);
-  assert.deepEqual(restored.pending, [5, 6]);
-  assert.equal(restored.misses[0].attempt, 'laterne');
-  assert.equal(restored.misses[0].breaches, 3);
-  assert.equal(village.length, 1);
+test('letters fire immediately, wrong letters keep the prefix, the word ends on the final key',()=>{
+  const flight=newFlight(), id=flight.pending[0], word=target(flight);
+  assert.equal(fireLetter(flight,' '),'ignored');
+  assert.equal(fireLetter(flight,word[0].toUpperCase()),'hit');
+  assert.equal(fireLetter(flight,'z'),'miss');
+  assert.equal(flight.prefix,word[0]); assert.equal(flight.shields,3);
+  assert.equal(fireLetter(flight,'z'),'miss');
+  assert.deepEqual(flight.mistakes,[id]);
+  spell(flight);
+  assert.equal(cleared(flight),1); assert.equal(flight.chain,0);
+  assert.equal(flight.score,100+word.length*10);
+  assert.equal(flight.prefix,''); assert.equal(flight.clean,true);
 });
 
-test('the allowance scales with word length in every tier', () => {
-  const deck = starterList;
-  const run = newRun(deck, inOrder);
-  const short = { spelling: 'house', sentence: '' };
-  const long = { spelling: 'observatory', sentence: '' };
-  assert.equal(difficulty(run, short).seconds, 14);
-  assert.ok(difficulty(run, long).seconds > difficulty(run, short).seconds);
-  for (let i = 0; i < 10; i++) {
-    cast(run, deck, deck.words[run.pending[0]].spelling);
-    if (run.phase === 'building') placeLandmark(run, [], 'East');
+test('each shield collision returns its target to the same wave and resets the streak',()=>{
+  const flight=newFlight();
+  spell(flight);
+  const missed=flight.pending[0]; const others=flight.pending.slice(1,4);
+  breach(flight);
+  assert.equal(flight.shields,2); assert.equal(flight.chain,0); assert.equal(cleared(flight),1);
+  assert.deepEqual(flight.pending.slice(0,4),[...others,missed]);
+  others.forEach(()=>spell(flight));
+  assert.deepEqual(formation(flight),[missed]);
+  breach(flight); assert.equal(flight.shields,1); assert.equal(target(flight),WORDS[missed]);
+  breach(flight); assert.equal(isFlying(flight),false);
+  assert.deepEqual(flight.mistakes,[missed]); assert.equal(fireLetter(flight,target(flight)[0]),'ignored');
+});
+
+test('all 20 must be spelled over four waves and clean score bonuses cap at five',()=>{
+  const flight=newFlight(), heard=[], times=[];
+  for (let i=0;i<20;i++) {
+    assert.ok(isFlying(flight)); assert.equal(wave(flight),1+Math.floor(i/WAVE_SIZE));
+    assert.ok(formation(flight).length<=WAVE_SIZE-i%WAVE_SIZE);
+    if (i%5===0) times.push(timeLimit(flight)-target(flight).length*.85);
+    const word=target(flight),before=flight.score;
+    heard.push(word); spell(flight);
+    assert.equal(flight.score-before,100*Math.min(5,i+1)+word.length*10);
   }
-  assert.equal(difficulty(run, short).seconds, 10);
+  assert.equal(new Set(heard).size,20); assert.equal(flight.bestChain,20);
+  assert.equal(isFlying(flight),false); assert.equal(cleared(flight),20);
+  assert.ok(times.every((n,i)=>i===0||n<times[i-1]));
+  const limits=PACES.map(p=>timeLimit(newFlight(p,()=>.52)));
+  assert.ok(limits[0]>limits[1] && limits[1]>limits[2]);
+});
+
+test('only valid fixed-pool checkpoints resume and legacy word lists never enter a flight',()=>{
+  const data=new Map();
+  globalThis.localStorage={getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v)};
+  globalThis.matchMedia=()=>({matches:false});
+  data.set('spelling-attack.lantern-keep.v1',JSON.stringify({settings:{voice:77},list:['outside'],run:{word:'outside'}}));
+  const pilot=loadPilot();
+  assert.equal(pilot.settings.voice,77); assert.equal(pilot.flight,null);
+  pilot.flight=newFlight(); fireLetter(pilot.flight,target(pilot.flight)[0]); savePilot(pilot);
+  assert.deepEqual(loadPilot().flight,pilot.flight);
+  const key='spelling-attack.orbital.v1',copy=JSON.parse(data.get(key));
+  copy.flight.pending[0]=32; data.set(key,JSON.stringify(copy)); assert.equal(loadPilot().flight,null);
+  copy.flight.pending=[1,1]; data.set(key,JSON.stringify(copy)); assert.equal(loadPilot().flight,null);
+  copy.flight.pending=[0]; copy.flight.prefix='outside'; data.set(key,JSON.stringify(copy)); assert.equal(loadPilot().flight,null);
 });

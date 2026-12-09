@@ -1,45 +1,56 @@
-import { starterList, waveSize, type WordList, type Landmark, type Run } from './game.ts';
-import type { SoundSettings } from './audio.ts';
+import { MAX_SHIELDS, PACES, WORDS, isFlying, target, timeLimit, type Flight, type Pace } from './game.ts';
+import type { SoundSettings } from './audio';
 
-export const saveKey = 'spelling-attack.lantern-keep.v1';
-export interface Save { version: 1; list: WordList; village: Landmark[]; run: Run | null; settings: SoundSettings }
-
-function validRun(run: Run, length: number): boolean {
-  if (!run || !Array.isArray(run.order) || run.order.length !== length || new Set(run.order).size !== length ||
-      !run.order.every(n => Number.isInteger(n) && n >= 0 && n < length) ||
-      !Number.isInteger(run.wave) || run.wave < 0 || run.wave >= Math.ceil(length / waveSize) ||
-      !Number.isInteger(run.shields) || run.shields < 0 || run.shields > 3) return false;
-  const wave = run.order.slice(run.wave * waveSize, (run.wave + 1) * waveSize);
-  return ['playing', 'building', 'defeat', 'victory'].includes(run.phase) &&
-    Array.isArray(run.pending) && new Set(run.pending).size === run.pending.length && run.pending.every(n => wave.includes(n)) &&
-    (['playing', 'defeat'].includes(run.phase) ? run.pending.length > 0 : !run.pending.length) &&
-    Array.isArray(run.misses) && run.misses.every(m => m && run.order.includes(m.index) && typeof m.attempt === 'string') &&
-    Number.isFinite(run.streak) && Number.isFinite(run.best);
+const KEY = 'spelling-attack.orbital.v1';
+export interface PilotData {
+  flight: Flight | null;
+  best: number;
+  pace: Pace;
+  settings: SoundSettings;
 }
 
-export function load(): Save {
-  const initial: Save = { version: 1, list: starterList, village: [], run: null, settings: {
-    voice: 90, effects: 65, reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-  } };
-  try {
-    const data = JSON.parse(localStorage.getItem(saveKey) || 'null') as Save | null;
-    if (!data || data.version !== 1) return initial;
-    if (Array.isArray(data.village)) initial.village = data.village.filter(p => p && ['West', 'East'].includes(p.bank) && [0, 10, 13].includes(p.sprite));
-    if (data.settings && [data.settings.voice, data.settings.effects].every(n => Number.isFinite(n) && n >= 0 && n <= 100)) {
-      initial.settings = { voice: Math.max(10, data.settings.voice), effects: data.settings.effects, reducedMotion: data.settings.reducedMotion === true };
-    }
-    if (typeof data.list?.name === 'string' && Array.isArray(data.list.words) && data.list.words.length &&
-      data.list.words.every(w => typeof w?.spelling === 'string' && w.spelling.trim() && typeof w.sentence === 'string')) {
-      initial.list = data.list;
-      if (data.run && validRun(data.run, data.list.words.length)) initial.run = data.run;
-    }
-  } catch { /* An unavailable or unreadable save still permits a new game. */ }
-  return initial;
+const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object';
+const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+const paceValue = (value: unknown): value is Pace => PACES.some(p => p === value);
+const ids = (value: unknown): value is number[] => Array.isArray(value) && value.length <= WORDS.length &&
+  value.every(id => count(id) && id < WORDS.length) && new Set(value).size === value.length;
+
+function restoreFlight(raw: unknown): Flight | null {
+  if (!record(raw) || !paceValue(raw.pace) || !ids(raw.pending) || !ids(raw.mistakes) ||
+    !count(raw.shields) || raw.shields > MAX_SHIELDS || !count(raw.score) || !count(raw.chain) ||
+    !count(raw.bestChain) || raw.bestChain < raw.chain || typeof raw.prefix !== 'string' ||
+    typeof raw.clean !== 'boolean' || typeof raw.remaining !== 'number' || !Number.isFinite(raw.remaining)) return null;
+  const flight: Flight = { pace: raw.pace, pending: raw.pending, mistakes: raw.mistakes,
+    shields: raw.shields, score: raw.score, chain: raw.chain, bestChain: raw.bestChain,
+    prefix: raw.prefix, clean: raw.clean, remaining: raw.remaining };
+  if (!isFlying(flight) || !target(flight).startsWith(flight.prefix) || flight.prefix === target(flight) ||
+    flight.remaining <= 0 || flight.remaining > timeLimit(flight)) return null;
+  return flight;
 }
 
-export function persist(save: Save): boolean {
+function volume(value: unknown, fallback: number, floor = 0) {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(floor, Math.min(100, value)) : fallback;
+}
+
+export function loadPilot(): PilotData {
+  let data: Record<string, unknown> = {};
+  let sound: Record<string, unknown> = {};
   try {
-    localStorage.setItem(saveKey, JSON.stringify(save));
-    return true;
-  } catch { return false; }
+    const raw = JSON.parse(localStorage.getItem(KEY) ?? 'null');
+    if (record(raw)) data = raw;
+    const prior = raw ? null : JSON.parse(localStorage.getItem('spelling-attack.lantern-keep.v1') ?? 'null');
+    const settings = data.settings ?? prior?.settings;
+    if (record(settings)) sound = settings;
+  } catch { /* Storage can be disabled on a shared device. */ }
+  return {
+    flight: restoreFlight(data.flight),
+    best: count(data.best) ? data.best : 0,
+    pace: paceValue(data.pace) ? data.pace : 'pilot',
+    settings: { voice: volume(sound.voice, 100, 15), effects: volume(sound.effects, 55),
+      reducedMotion: typeof sound.reducedMotion === 'boolean' ? sound.reducedMotion : matchMedia('(prefers-reduced-motion: reduce)').matches },
+  };
+}
+
+export function savePilot(pilot: PilotData) {
+  try { localStorage.setItem(KEY, JSON.stringify(pilot)); } catch { /* Flights work without storage. */ }
 }

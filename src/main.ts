@@ -1,484 +1,359 @@
 import './style.css';
-import { breach, cast, cleared, difficulty, newRun, nextLandmark, parseWords, placeLandmark, promptFor,
-  retryWave, spriteFor, spriteNames, starterList, waveSize, normalizeWord, type Bank, type Word } from './game.ts';
-import { load, persist } from './save.ts';
-import { GameAudio } from './audio.ts';
-import { Scene } from './scene.ts';
-import { button, esc, icon, sprite } from './ui.ts';
+import { GameAudio } from './audio';
+import { WORDS, PACES, WAVE_COUNT, MAX_SHIELDS, breach, cleared, cueFor, fireLetter, isFlying,
+  newFlight, target, timeLimit, wave, type Flight, type Pace } from './game';
+import { loadPilot, savePilot } from './save';
+import { SpaceScene } from './scene';
+import { action, icon } from './ui';
 
-const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
-const data = load();
-const audio = new GameAudio(data.settings);
-const art = import.meta.env.BASE_URL + 'art/';
-const plural = (n: number, word: string) => n + ' ' + word + (n === 1 ? '' : 's');
-const shieldIcons = (n: number) => '<span class="visually-hidden">' + plural(n, 'shield') + ' remaining</span>' +
-  [0, 1, 2].map(i => '<span class="' + (i < n ? 'full' : 'lost') + '">' + icon('shield') + '</span>').join('');
+const pilot = loadPilot();
+const audio = new GameAudio(pilot.settings);
+const app = document.querySelector<HTMLElement>('#app')!;
+const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const formatScore = (n: number) => n.toLocaleString('en-US');
+const pad = (n: number) => String(n).padStart(2,'0');
+const cap = (s: string) => s[0].toUpperCase()+s.slice(1);
+const paceNames: Record<Pace, string> = { cadet:'Relaxed', pilot:'Standard', ace:'Fast' };
 
-$('#app').innerHTML = `
-  <div class="game-shell" data-screen="home">
-    <header class="topbar"><div class="topbar-inner">
-      <button class="brand" type="button" data-action="brand" aria-label="Spelling Attack home"><img src="${art}lantern.png" alt=""><span>Spelling Attack</span></button>
-      <nav aria-label="Game controls">
-        <button type="button" class="nav-btn" data-action="help">${icon('help')}<span>How to play</span></button>
-        <i class="nav-divider" aria-hidden="true"></i>
-        <button type="button" class="nav-btn" data-action="settings">${icon('sound')}<span>Sound &amp; settings</span></button>
-      </nav>
-    </div></header>
-    <div class="arena">
-      <div class="landscape" aria-hidden="true"></div><div class="shade" aria-hidden="true"></div>
-      <canvas id="scene" aria-hidden="true"></canvas>
-      <section class="home-content home-only" aria-label="Lantern Keep">
-        <div class="hero-copy">
-          <div class="crest" aria-hidden="true"><i></i>${icon('star')}<i></i></div>
-          <h1><span>Lantern</span><span>Keep</span></h1>
-          <p>Hear the word. Spell it to defend the gate and bring your village back to life.</p>
-          <div class="hero-actions">${button('start', '<span id="start-label">Start siege</span>', 'play', true)}${button('lists', 'Word lists', 'book')}</div>
-          <button class="review-link" type="button" data-action="review-last" hidden>Review last siege</button>
-        </div>
-      </section>
-      <div class="battle-only battle-top" hidden>
-        <div class="hud wave-hud"><span class="hud-icon">${icon('flag')}</span><div><small id="wave-caption">Siege</small><strong id="wave-label"></strong></div></div>
-        <div class="hud health-hud"><small>Gate shields</small><span class="shields" id="health"></span></div>
-        <button class="pause-btn" data-action="pause" aria-label="Pause game">${icon('pause')}</button>
-      </div>
-      <div id="battle-note" role="status" class="battle-only battle-note" hidden></div>
+app.innerHTML = `
+  <div class="universe" aria-hidden="true"><div class="orbit"></div><canvas id="dust"></canvas><canvas id="ships"></canvas><canvas id="fx"></canvas><div class="shade"></div></div>
+  <header class="topbar">
+    <div class="brand"><span class="insignia">${icon('badge')}</span><span>SPELLING<span class="brand-light">ATTACK</span></span></div>
+    <div class="top-actions"><div class="record">${icon('trophy')}<div><span class="small-label">PERSONAL BEST</span><strong id="best"></strong></div></div>
+    <button type="button" data-action="settings" class="square" aria-label="Sound and motion settings" title="Settings">${icon('settings')}</button>
+    <button type="button" data-action="pause" class="square" aria-label="Pause flight" title="Pause (Esc)" hidden>${icon('pause')}</button></div>
+  </header>
+  <section id="hangar" aria-label="Mission launch">
+    <div class="brief">
+      <div class="kicker"><i></i> 3D SPELLING ARCADE</div>
+      <h1>ORBITAL<br><em>INTERCEPT</em></h1>
+      <p class="intro">Listen to the incoming ship. Type what you hear to fire your lasers and clear the sector.</p>
+      <div class="start-actions">${action('launch','Launch mission','play','launch')}${action('help','How to play','help','text-button')}</div>
+      <fieldset class="pace"><legend>FLIGHT SPEED</legend><div class="pace-options">${PACES.map(p=>`<button type="button" data-pace="${p}" aria-label="${cap(p)}, ${paceNames[p]} speed" aria-pressed="false">${cap(p)}</button>`).join('')}</div></fieldset>
     </div>
-    <section class="home-dock home-only" aria-label="Siege overview"><div class="dock-inner">
-      <div class="stat"><span class="stat-icon">${icon('list')}</span><div><small>Equipped list</small><strong id="list-summary"></strong></div></div>
-      <div class="stat"><span class="stat-icon">${icon('flag')}</span><div><small>Siege length</small><strong id="wave-summary"></strong></div></div>
-      <div class="stat"><span class="stat-icon">${icon('shield')}</span><div><small>Gate shields</small><span class="shields" id="home-health"></span></div></div>
-      <button class="village-link" type="button" data-action="village">${icon('keep')}<span>Your village</span></button>
-    </div></section>
-    <section class="cast-dock battle-only" hidden aria-label="Spelling controls"><div class="cast-inner">
-      <div class="cast-status"><strong id="turn-status" role="timer" aria-live="off"></strong><span id="word-count"></span></div>
-      <div class="clock-track" aria-hidden="true"><i id="clock-fill"></i></div>
-      <form id="cast-form">
-        <button type="button" class="btn secondary replay-btn" data-action="hear" id="hear" aria-label="Hear again">${icon('repeat')}<span>Hear again</span></button>
-        <input id="answer" type="text" aria-label="Your spelling" placeholder="Type the word you hear" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="send">
-        <button class="btn gold cast-btn" type="submit" id="cast">${icon('bolt')}Cast</button>
-      </form>
-    </div></section>
-    <div id="save-note" role="status" hidden>Playing for this visit. Browser storage is unavailable.</div>
-  </div>
-  <dialog id="modal" aria-labelledby="dialog-title"><div id="dialog-content"></div></dialog>`;
+    <div class="craft-note" aria-hidden="true"><span></span><div><small>YOUR INTERCEPTOR</small><b>Kestrel</b></div></div>
+    <footer class="mission-spec"><div><b>20</b><span>WORDS</span></div><div><b>04</b><span>WAVES</span></div><div><b>03</b><span>SHIELDS</span></div></footer>
+  </section>
+  <section id="cockpit" aria-label="Flight controls" hidden>
+    <div class="telemetry"><div><span class="small-label">SCORE</span><b id="score"></b></div><i></i><div><span class="small-label">WAVE</span><b id="wave"></b></div><i></i><div><span class="small-label">SHIELDS</span><span id="shields"></span></div></div>
+    <div class="progress-read"><span id="clears"></span><span class="progress-track"><i id="progress-fill"></i></span></div>
+    <div id="announcement" aria-live="polite" class="announcement"></div>
+    <div id="combo" class="combo" hidden></div>
+    <div class="flight-bottom">
+      <div class="range-line"><span id="range-label">APPROACH</span><span class="range-track"><i id="range-fill"></i></span><b id="seconds"></b></div>
+      <div class="console" id="console"><div class="signal-icon">${icon('sound')}</div>
+        <div class="entry"><label for="answer" id="signal-label">INCOMING SIGNAL</label>
+          <input id="answer" type="text" inputmode="text" enterkeyhint="go" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Your spelling" placeholder="Type the word…" maxlength="32">
+          <div id="slots" aria-hidden="true" class="slots"></div></div>
+        <button type="button" data-action="replay" class="replay" aria-label="Hear word again" title="Hear word again (Space)">${icon('repeat')}<span>Replay</span></button>
+      </div>
+      <div class="flight-foot"><span id="feedback" role="status"></span><span class="shortcuts"><kbd>SPACE</kbd> Replay <i></i> <kbd>ESC</kbd> Pause</span></div>
+    </div>
+  </section>
+  <div class="dialog-back" id="back" hidden><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" tabindex="-1" id="dialog"></section></div>
+`;
 
-const shell = $('.game-shell');
-const dialog = $<HTMLDialogElement>('#modal');
-const input = $<HTMLInputElement>('#answer');
-const scene = new Scene($<HTMLCanvasElement>('#scene'));
-scene.village = data.village;
-scene.reduced = data.settings.reducedMotion;
-shell.classList.toggle('reduce-motion', scene.reduced);
-let page: 'home' | 'battle' = 'home';
-let modal = '';
-let turn: 'paused' | 'loading' | 'speaking' | 'typing' | 'resolving' = 'paused';
-let mode: 'siege' | 'practice' = 'siege';
-let practice: number[] = [];
-let practiceTotal = 0;
-let encounterId: number | null = null;
-let remaining = 0, allowance = 0;
-let serial = 0;
-let nextTimer = 0;
-let soundChecked = false;
-let checkAction: 'continue' | 'new' | 'practice' = 'new';
-let importedName = '';
-let readNumber = 0;
-let lastClockText = '';
+const hangar = get('hangar'), cockpit = get('cockpit'), input = get<HTMLInputElement>('answer');
+const replayButton = app.querySelector<HTMLButtonElement>('[data-action="replay"]')!;
+const pauseButton = app.querySelector<HTMLButtonElement>('[data-action="pause"]')!;
+const setupButton = app.querySelector<HTMLButtonElement>('[data-action="settings"]')!;
+const scene = new SpaceScene(get('dust'),get('ships'),get('fx'));
+type Phase = 'loading' | 'speaking' | 'ready' | 'gap';
+type Dialog = 'settings' | 'help' | 'pause' | 'audio' | 'results';
+let flight: Flight | null = null;
+let result: Flight | null = null;
+let practice = false, practiceSize = 0;
+let modal: Dialog | null = null;
+let phase: Phase = 'gap';
+let speechSerial = 0, gap = 0, lastFrame = performance.now(), toastUntil = 0;
+let oldFocus: HTMLElement | null = null;
+let composing = false;
 
-function save() { $('#save-note').hidden = persist(data); }
-function setPage(value: 'home' | 'battle') {
-  page = value;
-  shell.dataset.screen = value;
-  document.body.classList.toggle('in-game', value === 'battle');
-  document.querySelectorAll<HTMLElement>('.home-only').forEach(el => { el.hidden = value !== 'home'; });
-  document.querySelectorAll<HTMLElement>('.battle-only').forEach(el => { el.hidden = value !== 'battle'; });
-}
-function interrupt() {
-  serial++;
-  clearTimeout(nextTimer);
-  audio.cancel();
-  turn = 'paused';
-  if (scene.battle) scene.battle.speaking = false;
-}
-function closeDialog() {
-  modal = '';
-  if (dialog.open) dialog.close();
-  $('#dialog-content').replaceChildren();
-}
-function panel(kind: string, title: string, body: string, closable = true) {
-  modal = kind;
-  $('#dialog-content').innerHTML = `<div class="modal-head"><h2 id="dialog-title">${title}</h2>${closable ? '<button data-action="close" type="button" class="icon-button" aria-label="Close">' + icon('close') + '</button>' : ''}</div>${body}`;
-  if (!dialog.open) dialog.showModal();
-  dialog.scrollTop = 0;
-}
-function home() {
-  interrupt();
-  closeDialog();
-  mode = 'siege';
-  setPage('home');
-  scene.battle = null;
-  scene.sunrise = data.run?.phase === 'victory';
-  $('#start-label').textContent = data.run && data.run.phase !== 'victory' ? 'Continue siege' : 'Start siege';
-  $('[data-action="review-last"]').hidden = data.run?.phase !== 'victory';
-  $('#list-summary').textContent = data.list.name;
-  $('#wave-summary').innerHTML = plural(data.list.words.length, 'word') + '<i class="dot">·</i>' + plural(Math.ceil(data.list.words.length / waveSize), 'wave');
-  $('#home-health').innerHTML = shieldIcons(data.run && data.run.phase !== 'victory' ? data.run.shields : 3);
-  $('#battle-note').textContent = '';
-}
-function help() {
-  if (page === 'battle') interrupt();
-  panel('help', 'How to play', `<ol class="guide">
-    <li>${icon('sound')}<div><strong>Listen for the caller</strong><p>The gold ring marks the attacker to spell. Its time starts after the call finishes.</p></div></li>
-    <li>${icon('bolt')}<div><strong>Type and cast</strong><p>Type the whole word and press Enter or tap Cast. Hear again repeats the cue and holds the clock.</p></div></li>
-    <li>${icon('keep')}<div><strong>Rebuild the village</strong><p>Clear every word in a wave to earn a landmark. A breach costs a shield and brings that word back.</p></div></li>
-  </ol><div class="actions">${button('close', 'Got it', 'check', true)}</div>`);
-}
-function settings() {
-  if (page === 'battle') interrupt();
-  panel('settings', 'Sound &amp; settings', `<div class="settings-list">
-    <label for="voice-vol"><strong>Spoken words</strong><output id="voice-value">${data.settings.voice}%</output></label>
-    <input type="range" id="voice-vol" min="10" max="100" value="${data.settings.voice}">
-    <label for="effect-vol"><strong>Chimes &amp; effects</strong><output id="effect-value">${data.settings.effects}%</output></label>
-    <input type="range" id="effect-vol" min="0" max="100" value="${data.settings.effects}">
-    <label class="toggle"><span><strong>Reduced motion</strong><small>Steadier sprites and shorter celebrations.</small></span><input id="motion" type="checkbox" ${data.settings.reducedMotion ? 'checked' : ''}></label>
-    </div><div class="actions">${button('close', 'Done', 'check', true)}</div>`);
-}
-function lists() {
-  importedName = '';
-  readNumber++;
-  panel('lists', 'Choose a word list', `<p class="lead">Load your own spelling words or play the 15-word starter siege.</p>
-    <div class="file-row"><label for="word-file" class="btn secondary file-button">${icon('upload')}Choose a file</label><input id="word-file" class="visually-hidden" type="file" accept=".txt,.tsv,text/plain,text/tab-separated-values"><span id="file-name">TXT or TSV</span></div>
-    <label class="field-label" for="words">Paste or edit words</label>
-    <textarea id="words" rows="5" placeholder="compass&#10;observatory&#10;lightning" spellcheck="false"></textarea>
-    <p class="hint">Use one word per line. Add a tab and an example sentence for a spoken clue.</p>
-    <div class="import-count" id="import-count" role="status">0 words</div>
-    ${data.run && data.run.phase !== 'victory' ? '<p class="hint">Changing lists starts a new siege in your existing village.</p>' : ''}
-    <div class="actions">${button('apply-list', 'Use this list', 'check', true)}${button('starter', 'Use starter siege')}</div>`);
-  updateImport();
-}
-function updateImport() {
-  const count = parseWords($<HTMLTextAreaElement>('#words').value).length;
-  $('#import-count').textContent = plural(count, 'unique word') + (count ? ' · ' + plural(Math.ceil(count / waveSize), 'wave') : '');
-  $<HTMLButtonElement>('[data-action="apply-list"]').disabled = !count;
-}
-function useList(starter: boolean) {
-  const list = starter ? starterList : { name: importedName || 'Custom siege', words: parseWords($<HTMLTextAreaElement>('#words').value) };
-  if (!list.words.length) return;
-  if (JSON.stringify(data.list) !== JSON.stringify(list)) {
-    data.list = list;
-    data.run = null;
-  }
-  save();
-  home();
-  $<HTMLButtonElement>('[data-action="start"]').focus();
-}
-function village() {
-  panel('village', 'Your village', `<p class="lead">${data.village.length ? plural(data.village.length, 'landmark') + ' rescued on the banks of Lantern Keep.' : 'Clear a wave to bring home your first landmark.'}</p>
-    <div class="banks">${(['West', 'East'] as Bank[]).map(bank => {
-      const land = data.village.filter(b => b.bank === bank);
-      return `<section class="bank"><h3>${bank} bank</h3><div class="bank-art">${land.slice(-4).map(b => sprite(b.sprite)).join('') || '<span class="empty-plot">' + icon('flag') + '</span>'}</div><small>${plural(land.length, 'landmark')}</small></section>`;
-    }).join('')}</div><div class="actions">${button('close', 'Back to keep', 'left', true)}</div>`);
-}
-function start(practicing = false) {
-  checkAction = practicing ? 'practice' : data.run && data.run.phase !== 'victory' ? 'continue' : 'new';
-  if (soundChecked) { void unlockAndEnter(); return; }
-  panel('sound-check', 'Ring the lantern bell', `<div class="feature-sprite">${sprite(1)}</div><p class="lead center">Listen for “The lantern is lit.” This voice will call each spelling word.</p>
-    <p class="check-status" id="check-status" role="status">Preparing the voice…</p>
-    <div class="actions centered">${button('enter', 'I heard it', 'check', true)}${button('test-sound', 'Hear test again', 'repeat')}</div>`);
-  void testSound();
-}
-async function testSound() {
-  const ticket = ++serial;
-  const enter = $<HTMLButtonElement>('[data-action="enter"]');
-  enter.disabled = true;
-  $('#check-status').textContent = 'Preparing the voice…';
-  try {
-    await audio.unlock();
-    if (ticket !== serial || modal !== 'sound-check') return;
-    const played = await audio.say('The lantern is lit.', () => { $('#check-status').textContent = 'Playing the sound check…'; });
-    if (!played || ticket !== serial) return;
-    $('#check-status').textContent = 'Sound check complete.';
-    enter.disabled = false;
-  } catch {
-    if (ticket === serial) $('#check-status').textContent = 'Audio could not play. Check your connection and device sound, then tap Hear test again.';
+function store() { savePilot(pilot); }
+function hangarStats() {
+  get('best').textContent = formatScore(pilot.best);
+  app.querySelector('[data-action="launch"] span:last-child')!.textContent = pilot.flight ? 'Resume mission' : 'Launch mission';
+  for (const item of app.querySelectorAll<HTMLButtonElement>('[data-pace]')) {
+    item.setAttribute('aria-pressed', String(item.dataset.pace === (pilot.flight?.pace ?? pilot.pace)));
   }
 }
-async function unlockAndEnter() {
-  // Focus during the user's tap so touch keyboards can open.
-  soundChecked = true;
-  if (checkAction === 'new' || !data.run) { data.run = newRun(data.list); save(); }
-  mode = checkAction === 'practice' ? 'practice' : 'siege';
-  if (mode === 'practice') {
-    practice = data.run!.misses.map(m => m.index);
-    practiceTotal = practice.length;
-  }
-  enterBattle();
+
+function setView(inFlight: boolean) {
+  app.classList.toggle('flying', inFlight);
+  hangar.hidden = inFlight; cockpit.hidden = !inFlight;
+  pauseButton.hidden = !inFlight; setupButton.hidden = inFlight;
+  if (!inFlight) hangarStats();
 }
-function enterBattle() {
-  interrupt();
-  closeDialog();
-  setPage('battle');
-  scene.sunrise = false;
-  input.focus({ preventScroll: true });
-  void audio.unlock().catch(() => {});
-  nextEncounter();
-}
-function wordIndex() { return mode === 'practice' ? practice[0] : data.run!.pending[0]; }
-function currentWord(): Word { return data.list.words[wordIndex()]; }
-function hud() {
-  const run = data.run!;
-  const rehearsal = mode === 'practice';
-  $('#wave-caption').textContent = rehearsal ? 'Word practice' : 'Siege progress';
-  $('#wave-label').textContent = rehearsal ? 'Untimed rematch' : 'Wave ' + (run.wave + 1) + ' of ' + Math.ceil(run.order.length / waveSize);
-  $('#health').innerHTML = shieldIcons(run.shields);
-  $('.health-hud').hidden = rehearsal;
-  $('#word-count').textContent = rehearsal ? (practiceTotal - practice.length) + ' / ' + practiceTotal + ' practiced' : cleared(run) + ' / ' + run.order.length + ' cleared';
-}
-function nextEncounter() {
-  const run = data.run!;
-  hud();
-  if (mode === 'siege') {
-    if (run.phase === 'building') { build(); return; }
-    if (run.phase === 'victory' || run.phase === 'defeat') { results(); return; }
-  } else if (!practice.length) {
-    scene.battle = null;
-    panel('practice-done', 'Practice complete', `<div class="feature-sprite">${sprite(1)}</div><p class="lead center">You spelled all ${plural(practiceTotal, 'practice word')} correctly.</p><div class="actions centered">${button('results', 'Return to results', 'check', true)}</div>`, false);
-    return;
-  }
-  input.value = '';
-  input.removeAttribute('aria-invalid');
-  $('#battle-note').textContent = '';
-  encounterId = wordIndex();
-  const level = difficulty(run, currentWord());
-  allowance = remaining = level.seconds;
-  const ids = mode === 'practice' ? practice.slice(0, 1) : run.pending.slice(0, level.attackers);
-  scene.battle = {
-    actors: ids.map(id => ({ id, sprite: spriteFor(data.list.words[id].spelling) })), progress: 0, speaking: false, resolved: false,
-    finalWave: mode === 'siege' && (run.wave + 1) * waveSize >= run.order.length,
-    armor: { total: Math.min(waveSize, run.order.length - run.wave * waveSize), left: run.pending.length },
-  };
-  $('.arena').classList.toggle('final-wave', scene.battle.finalWave);
-  lastClockText = '';
-  paintClock();
-  void hear();
-}
-function readyControls(ready: boolean) {
-  $<HTMLButtonElement>('#hear').disabled = !ready;
-  $<HTMLButtonElement>('#cast').disabled = !ready;
-}
-async function hear() {
-  if (page !== 'battle' || dialog.open || !scene.battle) return;
-  const ticket = ++serial;
-  turn = 'loading';
-  scene.battle.speaking = false;
-  readyControls(false);
-  $('#turn-status').textContent = 'Preparing the call…';
-  try {
-    await audio.unlock();
-    if (ticket !== serial) return;
-    const played = await audio.say(promptFor(currentWord()), () => {
-      if (ticket !== serial) return;
-      turn = 'speaking';
-      scene.battle!.speaking = true;
-      $('#turn-status').textContent = 'Listen to the caller…';
-    });
-    if (!played || ticket !== serial) return;
-    turn = 'typing';
-    scene.battle.speaking = false;
-    readyControls(true);
-    lastClockText = '';
-    paintClock();
-  } catch {
-    if (ticket !== serial) return;
-    interrupt();
-    panel('audio-error', 'The call was interrupted', `<p class="lead">Your time and shields are safe. Check your sound, then play the word again.</p>
-      <div class="actions">${button('resume', 'Retry sound', 'sound', true)}${button('home', 'Back to title')}</div>`, false);
+function inputFocus() {
+  if (flight && !modal && !document.hidden) {
+    input.focus({ preventScroll:true });
+    input.setSelectionRange(input.value.length,input.value.length);
   }
 }
-function paintClock() {
-  const practiceTurn = mode === 'practice';
-  const fraction = practiceTurn ? 1 : Math.max(0, remaining / allowance);
-  $('#clock-fill').style.transform = 'scaleX(' + fraction + ')';
-  $('#clock-fill').classList.toggle('urgent', fraction < 0.25);
-  const message = practiceTurn ? 'Spell the word · Untimed' : 'Spell the word · ' + Math.ceil(remaining) + 's';
-  if (turn === 'typing' && lastClockText !== message) {
-    $('#turn-status').textContent = message;
-    lastClockText = message;
-  }
-  if (scene.battle) scene.battle.progress = 1 - fraction;
+function readyAudio() { void audio.unlock().catch(() => {}); }
+function clearSpeech() { speechSerial++; audio.cancel(); }
+
+function updateInput() {
+  if (!flight) return;
+  input.value = flight.prefix;
+  const length = target(flight)?.length ?? 0;
+  get('slots').innerHTML = Array.from({ length }, (_,i)=>'<i'+(i<flight!.prefix.length?' class="filled"':'')+'></i>').join('');
 }
-function afterOutcome(correct: boolean, index: number) {
-  interrupt();
-  const ticket = serial;
-  turn = 'resolving';
-  encounterId = null;
-  readyControls(false);
-  scene.celebrate(spriteFor(data.list.words[index].spelling), !correct);
-  if (scene.battle) {
-    scene.battle.actors = scene.battle.actors.slice(1);
-    scene.battle.resolved = true;
-  }
-  const streak = data.run!.streak;
-  if (correct && mode === 'siege' && cleared(data.run!) === data.list.words.length) scene.sunrise = true;
-  $('#turn-status').textContent = correct ? 'Spell cast!' : 'The gate took a hit.';
-  $('#battle-note').textContent = correct ? (mode === 'siege' && streak >= 2 ? streak + ' spell streak!' : 'Spell cast!') : 'Shield lost';
-  audio.play(correct ? 'cast' : 'breach', mode === 'siege' ? streak : 1);
-  hud();
-  nextTimer = window.setTimeout(() => { if (ticket === serial) nextEncounter(); }, data.settings.reducedMotion ? 300 : 760);
+function status(label: string, feedback: string) {
+  get('signal-label').textContent=label;
+  get('feedback').textContent=feedback;
+  get('console').classList.toggle('speaking',phase==='speaking');
+  replayButton.disabled=phase!=='ready';
 }
-function submit() {
-  if (turn !== 'typing' || dialog.open || !input.value.trim()) return;
-  const id = wordIndex();
-  let correct: boolean;
-  if (mode === 'practice') {
-    correct = normalizeWord(input.value) === normalizeWord(currentWord().spelling);
-    if (correct) practice.shift();
-  } else {
-    correct = cast(data.run!, data.list, input.value) === 'correct';
-    save();
-  }
-  if (correct) afterOutcome(true, id);
+function announce(text: string) {
+  const msg=get('announcement'); msg.textContent=text; msg.classList.remove('show');
+  if (text) { void msg.offsetWidth; msg.classList.add('show'); }
+}
+function telemetry() {
+  if (!flight) return;
+  const n=practice?practiceSize-flight.pending.length:cleared(flight), total=practice?practiceSize:WORDS.length;
+  get('score').textContent=formatScore(flight.score);
+  get('wave').textContent=practice?'Drill':pad(wave(flight))+' / '+pad(WAVE_COUNT);
+  const shields=get('shields');
+  shields.setAttribute('aria-label',flight.shields+' shields remaining');
+  shields.innerHTML=Array.from({length:MAX_SHIELDS},(_,i)=>'<i class="'+(i<flight!.shields?'charged':'empty')+'">'+icon('shield')+'</i>').join('');
+  get('clears').textContent=n+' / '+total+' cleared';
+  get('progress-fill').style.width=(100*n/total)+'%';
+  get('range-label').textContent=practice?'PRACTICE':'APPROACH';
+  const combo=get('combo'); combo.hidden=flight.chain<2; combo.textContent=flight.chain+'× clean streak';
+  updateInput();
+  range();
+}
+function range() {
+  if (!flight) return;
+  const percent=flight.remaining/timeLimit(flight);
+  get('range-fill').style.transform='scaleX('+Math.min(1,percent)+')';
+  get('range-fill').classList.toggle('danger',!practice && percent<.25);
+  const seconds=get('seconds'), label=practice?'Untimed':Math.ceil(flight.remaining)+'s';
+  if (seconds.textContent!==label) seconds.textContent=label;
+}
+
+function speak() {
+  if (!flight || modal || !isFlying(flight)) return;
+  const id=flight.pending[0], serial=++speechSerial;
+  phase='loading'; toastUntil=0;
+  status('TUNING IN','Acquiring the next transmission…');
+  const current=()=>serial===speechSerial && !modal && flight?.pending[0]===id;
+  void audio.say(cueFor(id),()=>{
+    if (!current()) return;
+    phase='speaking'; status('TRANSMITTING','Listen to the highlighted ship.');
+  }).then(heard=>{
+    if (!current() || !heard) return;
+    phase='ready'; lastFrame=performance.now();
+    status('SIGNAL LOCKED','Type the word you heard.');
+  }).catch(()=>{
+    if (current()) openDialog('audio');
+  });
+}
+
+function launch(resume=false) {
+  readyAudio();
+  practice=false;
+  flight=resume && pilot.flight ? pilot.flight : newFlight(pilot.pace);
+  pilot.flight=flight; result=null; store();
+  startFlight();
+}
+function startFlight() {
+  dismiss(false);
+  scene.reset(); get('console').classList.remove('miss');
+  setView(true); phase='loading'; lastFrame=performance.now();
+  telemetry(); inputFocus(); speak();
+  announce(practice?'Practice flight':'Wave '+pad(wave(flight!)));
+}
+function finish() {
+  if (!flight) return;
+  clearSpeech();
+  if (practice) { practice=false; }
   else {
-    input.setAttribute('aria-invalid', 'true');
-    $('#battle-note').textContent = 'Try that spelling again.';
-    audio.play('wrong');
-    input.focus({ preventScroll: true });
+    result=flight; pilot.best=Math.max(pilot.best,flight.score); pilot.flight=null; store();
+    if (!flight.pending.length) audio.play('win');
   }
+  flight=null; input.blur(); setView(false); openDialog('results');
 }
-scene.onFrame = dt => {
-  if (turn !== 'typing' || page !== 'battle' || dialog.open) return;
-  if (mode === 'siege') remaining = Math.max(0, remaining - dt);
-  paintClock();
-  if (mode === 'siege' && remaining === 0) {
-    const id = wordIndex();
-    breach(data.run!, input.value);
-    save();
-    afterOutcome(false, id);
+function afterTarget(previousWave: number, message: string) {
+  clearSpeech(); phase='gap'; gap=.36; toastUntil=0; telemetry();
+  status('SIGNAL CLEAR',message);
+  if (!practice && flight) {
+    if (!isFlying(flight)) { pilot.best=Math.max(pilot.best,flight.score); pilot.flight=null; }
+    store();
   }
-};
+  if (flight && isFlying(flight) && !practice && wave(flight)>previousWave) {
+    announce('Wave '+pad(wave(flight))); audio.play('wave');
+  } else if (!flight?.pending.length) announce(practice?'Drill complete':'Sector clear');
+}
+function acceptText(value: string, deleting: boolean) {
+  if (!flight || modal || !['speaking','ready'].includes(phase) || deleting) { input.value=flight?.prefix??''; return; }
+  const prefix=flight.prefix, additions=value.startsWith(prefix)?value.slice(prefix.length):value;
+  for (const letter of additions.toLowerCase()) {
+    const previousWave=wave(flight), index=flight.prefix.length, scoreBefore=flight.score;
+    const outcome=fireLetter(flight,letter);
+    if (outcome==='ignored') continue;
+    if (outcome==='miss') {
+      audio.play('wrong'); get('feedback').textContent='Try that letter again.';
+      const consoleBox=get('console'); consoleBox.classList.remove('miss'); void consoleBox.offsetWidth; consoleBox.classList.add('miss');
+      toastUntil=performance.now()+1200; telemetry(); break;
+    }
+    scene.shoot(); audio.play('shot',index);
+    if (outcome==='destroyed') {
+      scene.destroy(flight.score-scoreBefore); audio.play('explode',flight.chain); afterTarget(previousWave,'Target cleared!'); break;
+    }
+    toastUntil=0; get('feedback').textContent='Direct hit!'; updateInput();
+  }
+  input.value=flight.prefix;
+  if (!practice) store();
+}
+input.addEventListener('compositionstart',()=>{ composing=true; });
+input.addEventListener('compositionend',()=>{ composing=false; acceptText(input.value,false); });
+input.addEventListener('input',event=>{
+  const e=event as InputEvent;
+  if (!composing && !e.isComposing) acceptText(input.value,(e.inputType??'').startsWith('delete'));
+});
+function replay() { if (flight && !modal && phase==='ready') { readyAudio(); inputFocus(); speak(); } }
 
-function build() {
-  interrupt();
-  scene.battle = null;
-  audio.play('build');
-  const landmark = nextLandmark(data.village);
-  panel('build', 'Wave cleared', `<div class="feature-sprite building">${sprite(landmark)}</div><p class="lead center">Your village earned a <strong>${spriteNames[landmark]}</strong>. Choose where to build it.</p>
-    <div class="actions centered">${button('west', 'West bank', 'flag', true)}${button('east', 'East bank', 'flag')}</div>`, false);
+function dialogHTML(name: Dialog) {
+  const close=`<button class="dialog-close square" data-action="close" type="button" aria-label="Close">${icon('close')}</button>`;
+  const head=(title: string,glyph: string)=>`<div class="dialog-mark">${icon(glyph)}</div><h2 id="dialog-title">${title}</h2>`;
+  if (name==='help') return close+head('How to play','cross')+`<ol class="steps">
+    <li>${icon('sound')}<div><b>Listen for the target.</b><p>The bracketed ship speaks its word. One ship transmits at a time.</p></div></li>
+    <li>${icon('keyboard')}<div><b>Type to fire.</b><p>Each correct letter fires a laser. The final letter destroys the ship. Your correct letters stay locked in.</p></div></li>
+    <li>${icon('shield')}<div><b>Protect your shields.</b><p>Clear all 20 words before three ships reach you. A missed ship returns for another pass.</p></div></li></ol>`+action('close','Got it','arrow','launch');
+  if (name==='settings') return close+head('Settings','settings')+
+    `<label class="slider">Voice volume <output id="voice-value">${pilot.settings.voice}%</output><input data-volume="voice" type="range" min="15" max="100" value="${pilot.settings.voice}"></label>
+    <label class="slider">Effects volume <output id="effects-value">${pilot.settings.effects}%</output><input data-volume="effects" type="range" min="0" max="100" value="${pilot.settings.effects}"></label>
+    <label class="motion"><input type="checkbox" id="motion" ${pilot.settings.reducedMotion?'checked':''}> Reduce background motion</label>`+action('close','Done','arrow','launch');
+  if (name==='pause') return head('Flight paused','pause')+`<p>${practice?'Your practice flight is paused.':'Your mission progress is saved on this device.'}</p><div class="dialog-actions">${action('resume','Resume flight','play','launch')}${action('settings','Settings','settings')}${action('home',practice?'End practice':'Return to hangar')}</div>`;
+  if (name==='audio') return head('Reconnect audio','sound')+`<p>Your flight is paused. Turn on device audio and replay the transmission to continue.</p><div class="dialog-actions">${action('resume','Retry audio','repeat','launch')}${action('home',practice?'End practice':'Return to hangar')}</div>`;
+  if (!result) return '';
+  const won=!result.pending.length;
+  return head(won?'Sector cleared!':'Shields down',won?'trophy':'shield')+
+    `<p>${won?'You spelled all 20 words and brought your interceptor home.':'Your flight has ended. Try another pass through the sector.'}</p>
+    <div class="result-stats"><div><b>${formatScore(result.score)}</b><small>SCORE</small></div><div><b>${cleared(result)} / 20</b><small>CLEARED</small></div><div><b>${result.bestChain}×</b><small>BEST STREAK</small></div></div>
+    <div class="dialog-actions">${action('again','Fly again','play','launch')}${result.mistakes.length?action('practice','Practice tricky words','repeat'):''}${action('home','Return to hangar')}</div>`;
 }
-function place(bank: Bank) {
-  placeLandmark(data.run!, data.village, bank);
-  save();
-  enterBattle();
+function openDialog(name: Dialog) {
+  if (!modal) oldFocus=document.activeElement as HTMLElement;
+  if (flight) { clearSpeech(); if (!practice) store(); }
+  modal=name; input.blur();
+  get('dialog').innerHTML=dialogHTML(name); get('back').hidden=false;
+  hangar.inert=true; cockpit.inert=true; app.querySelector('header')!.inert=true;
+  get('dialog').focus({preventScroll:true});
 }
-function results() {
-  interrupt();
-  mode = 'siege';
-  scene.battle = null;
-  const run = data.run!;
-  const won = run.phase === 'victory';
-  scene.sunrise = won;
-  hud();
-  if (won) audio.play('win');
-  const review = run.misses.length ? `<div class="review"><h3>Words to revisit</h3><ul>${run.misses.map(m => `<li><strong>${esc(data.list.words[m.index].spelling)}</strong><span>${m.attempt ? 'Your attempt · ' + esc(m.attempt) : 'Reached the gate'}</span></li>`).join('')}</ul></div>` : '';
-  panel('results', won ? 'The keep is safe!' : 'The gate has fallen', `<div class="result-intro">${sprite(won ? 1 : 15)}<p>${won ? 'Every word is home. The village bells are ringing for you.' : 'Your village is safe. Relight the shields and try this wave again.'}</p></div>
-    <div class="result-stats"><span><small>Words cleared</small><strong>${cleared(run)} / ${run.order.length}</strong></span><span><small>Best streak</small><strong>${run.best}</strong></span></div>
-    ${review}<div class="actions">${won ? button('home', 'Back to village', 'keep', true) : button('retry', 'Retry wave', 'repeat', true)}${run.misses.length ? button('practice', 'Practice missed words', 'book') : ''}${won ? '' : button('home', 'Back to title')}</div>`, false);
-}
-function pauseGame() {
-  if (page !== 'battle') return;
-  interrupt();
-  panel('pause', 'Siege paused', `<p class="lead">The gate and the clock will wait for you.</p><div class="actions">${button('resume', 'Resume', 'play', true)}${button('home', 'Save &amp; leave', 'keep')}</div>`, false);
+function dismiss(restore=true) {
+  modal=null; get('back').hidden=true; get('dialog').innerHTML='';
+  hangar.inert=false; cockpit.inert=false; app.querySelector('header')!.inert=false;
+  if (restore && oldFocus?.isConnected && !oldFocus.closest('[hidden]')) oldFocus.focus({preventScroll:true});
 }
 function resume() {
-  closeDialog();
-  input.focus({ preventScroll: true });
-  if ((mode === 'siege' && data.run!.phase !== 'playing') || !scene.battle || encounterId !== wordIndex()) nextEncounter();
-  else void hear();
+  if (!flight) return;
+  readyAudio(); dismiss(false); lastFrame=performance.now(); inputFocus();
+  if (phase!=='gap') speak();
 }
-function dismiss() {
-  if (modal === 'sound-check') { interrupt(); closeDialog(); return; }
-  if (modal === 'pause' || modal === 'audio-error') { resume(); return; }
-  if (['build', 'results', 'practice-done'].includes(modal)) return;
-  if (page === 'battle') pauseGame();
-  else closeDialog();
+function closeOverlay() {
+  if (modal==='pause') resume();
+  else if (modal==='settings' && flight) openDialog('pause');
+  else if (modal==='help' || modal==='settings') dismiss();
 }
-
-document.addEventListener('click', event => {
-  const action = (event.target as Element).closest<HTMLElement>('[data-action]')?.dataset.action;
-  switch (action) {
-    case 'brand': if (page === 'battle') pauseGame(); else home(); break;
-    case 'home': home(); break;
-    case 'start': start(); break;
-    case 'enter': void unlockAndEnter(); break;
-    case 'test-sound': void testSound(); break;
-    case 'help': help(); break;
-    case 'settings': settings(); break;
-    case 'lists': lists(); break;
-    case 'apply-list': useList(false); break;
-    case 'starter': useList(true); break;
-    case 'village': village(); break;
-    case 'close': dismiss(); break;
-    case 'hear': input.focus({ preventScroll: true }); void hear(); break;
-    case 'pause': pauseGame(); break;
+function home() {
+  clearSpeech();
+  if (practice) { finish(); return; }
+  flight=null; result=null; dismiss(false); scene.reset(); setView(false);
+  (app.querySelector('[data-action="launch"]') as HTMLButtonElement).focus({preventScroll:true});
+}
+app.addEventListener('click',e=>{
+  const node=(e.target as Element).closest<HTMLButtonElement>('button');
+  if (!node) { if (e.target===input) inputFocus(); return; }
+  const speed=node.dataset.pace as Pace;
+  if (PACES.includes(speed) && !flight) {
+    pilot.pace=speed;
+    if (pilot.flight) {
+      const fraction=pilot.flight.remaining/timeLimit(pilot.flight);
+      pilot.flight.pace=speed; pilot.flight.remaining=fraction*timeLimit(pilot.flight);
+    }
+    store(); hangarStats(); return;
+  }
+  switch(node.dataset.action) {
+    case 'launch': launch(!!pilot.flight); break;
+    case 'again': launch(); break;
+    case 'help': openDialog('help'); break;
+    case 'settings': openDialog('settings'); break;
+    case 'pause': if (flight) openDialog('pause'); break;
+    case 'close': closeOverlay(); break;
     case 'resume': resume(); break;
-    case 'east': place('East'); break;
-    case 'west': place('West'); break;
-    case 'retry': retryWave(data.run!); save(); enterBattle(); break;
-    case 'practice': start(true); break;
-    case 'review-last': results(); break;
-    case 'results': results(); break;
+    case 'home': home(); break;
+    case 'replay': replay(); break;
+    case 'practice':
+      if (result?.mistakes.length) {
+        readyAudio(); practice=true; flight=newFlight('cadet');
+        flight.pending=[...result.mistakes]; practiceSize=flight.pending.length; flight.remaining=timeLimit(flight);
+        startFlight();
+      }
+      break;
   }
 });
-$('#cast-form').addEventListener('submit', e => { e.preventDefault(); submit(); });
-$('#cast-form').addEventListener('pointerdown', e => {
-  if (document.activeElement === input && (e.target as Element).closest('button')) e.preventDefault();
-});
-dialog.addEventListener('cancel', e => { e.preventDefault(); dismiss(); });
-document.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && page === 'battle' && !dialog.open) { e.preventDefault(); pauseGame(); }
-});
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden && page === 'battle' && !dialog.open) pauseGame();
-});
-document.addEventListener('input', event => {
-  const el = event.target as HTMLInputElement;
-  if (el === input) { el.removeAttribute('aria-invalid'); $('#battle-note').textContent = ''; }
-  if (el.id === 'words') updateImport();
-  if (el.id === 'voice-vol' || el.id === 'effect-vol') {
-    const key = el.id === 'voice-vol' ? 'voice' : 'effects';
-    data.settings[key] = Number(el.value);
-    $(key === 'voice' ? '#voice-value' : '#effect-value').textContent = el.value + '%';
-    audio.mix(); save();
+app.addEventListener('input',e=>{
+  const control=e.target as HTMLInputElement, key=control.dataset.volume;
+  if (key==='effects' || key==='voice') {
+    pilot.settings[key]=Number(control.value); get(key+'-value').textContent=control.value+'%'; audio.mix(); store();
   }
-  if (el.id === 'motion') {
-    scene.reduced = data.settings.reducedMotion = el.checked;
-    shell.classList.toggle('reduce-motion', el.checked);
-    save();
-  }
+  if (control.id==='motion') { pilot.settings.reducedMotion=control.checked; app.classList.toggle('reduced',control.checked); store(); }
 });
-document.addEventListener('change', async event => {
-  const el = event.target as HTMLInputElement;
-  if (el.id !== 'word-file' || !el.files?.[0]) return;
-  const file = el.files[0];
-  const ticket = ++readNumber;
-  try {
-    const contents = await file.text();
-    if (modal !== 'lists' || ticket !== readNumber) return;
-    $<HTMLTextAreaElement>('#words').value = contents;
-    importedName = file.name.replace(/\.(txt|tsv)$/i, '') || 'Custom siege';
-    $('#file-name').textContent = file.name;
-    updateImport();
-  } catch {
-    if (modal === 'lists' && ticket === readNumber) $('#file-name').textContent = 'Could not read that file. Try again or paste the words.';
+document.addEventListener('keydown',e=>{
+  if (e.isComposing || composing) return;
+  if (modal && e.key==='Tab') {
+    const focusable=Array.from(get('dialog').querySelectorAll<HTMLElement>('button:not([disabled]),input'));
+    const first=focusable[0],last=focusable.at(-1);
+    if (e.shiftKey && (document.activeElement===first || document.activeElement===get('dialog'))) { e.preventDefault(); last?.focus(); }
+    else if (!e.shiftKey && document.activeElement===last) { e.preventDefault(); first?.focus(); }
+    return;
+  }
+  if (e.key==='Escape') {
+    if (modal) { e.preventDefault(); closeOverlay(); }
+    else if (flight) { e.preventDefault(); openDialog('pause'); }
+  } else if (flight && !modal && !e.altKey && !e.ctrlKey && !e.metaKey) {
+    if (e.key===' ' && (document.activeElement===input || document.activeElement===document.body)) { e.preventDefault(); if (!e.repeat) replay(); }
+    else if (e.key==='Enter' && document.activeElement===input) e.preventDefault();
+    else if (/^[a-z]$/i.test(e.key) && document.activeElement!==input) {
+      e.preventDefault(); inputFocus(); acceptText(flight.prefix+e.key,false);
+    }
   }
 });
+document.addEventListener('visibilitychange',()=>{ if (document.hidden && flight && !modal) openDialog('pause'); });
+window.addEventListener('pagehide',()=>{ clearSpeech(); if (flight && !practice) store(); });
 function viewport() {
-  const vv = window.visualViewport;
-  document.documentElement.style.setProperty('--visible-height', (vv?.height ?? window.innerHeight) + 'px');
-  document.documentElement.style.setProperty('--visible-top', (vv?.offsetTop ?? 0) + 'px');
+  const v=window.visualViewport;
+  app.style.setProperty('--view-h',(v?.height??window.innerHeight)+'px');
+  app.style.setProperty('--view-top',(v?.offsetTop??0)+'px');
 }
-window.visualViewport?.addEventListener('resize', viewport);
-window.visualViewport?.addEventListener('scroll', viewport);
-window.addEventListener('resize', viewport);
-viewport();
-home();
+window.visualViewport?.addEventListener('resize',viewport);
+window.visualViewport?.addEventListener('scroll',viewport);
+window.addEventListener('resize',viewport);
+
+function frame(now: number) {
+  const dt=Math.min(.3,Math.max(0,(now-lastFrame)/1000)); lastFrame=now;
+  if (flight && !modal && !document.hidden) {
+    if (phase==='gap') {
+      gap-=dt;
+      if (gap<=0) { if (!isFlying(flight)) finish(); else speak(); }
+    } else if (phase==='ready' && !practice) {
+      flight.remaining=Math.max(0,flight.remaining-dt); range();
+      if (!flight.remaining) {
+        const prior=wave(flight);
+        scene.hitShield(); audio.play('impact'); breach(flight);
+        afterTarget(prior,flight.shields?'Shield hit. The word will return.':'Shields depleted.');
+      }
+    }
+    if (toastUntil && now>=toastUntil) {
+      toastUntil=0;
+      if (phase==='ready') get('feedback').textContent='Type the word you heard.';
+    }
+  }
+  scene.render(now/1000,{flight,speaking:phase==='speaking',locked:phase!=='gap',paused:!!modal,reduced:pilot.settings.reducedMotion});
+  requestAnimationFrame(frame);
+}
+viewport(); app.classList.toggle('reduced',pilot.settings.reducedMotion); setView(false);
+requestAnimationFrame(frame);

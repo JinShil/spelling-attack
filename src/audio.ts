@@ -4,7 +4,7 @@ export interface SoundSettings {
   reducedMotion: boolean;
 }
 
-type Effect = 'cast' | 'wrong' | 'breach' | 'build' | 'win';
+type Effect = 'shot' | 'wrong' | 'impact' | 'explode' | 'wave' | 'win';
 const canceled = () => new DOMException('Playback canceled', 'AbortError');
 
 export class GameAudio {
@@ -172,23 +172,25 @@ export class GameAudio {
     const bus = this.effectsBus;
     if (!ctx || !bus || ctx.state !== 'running' || !this.settings.effects) return;
     const tones: Record<Effect, number[]> = {
-      cast: [523.25, 659.25, 783.99, 1046.5].slice(0, Math.min(4, 1 + streak)),
-      wrong: [220, 196], breach: [146.83, 98], build: [392, 493.88, 587.33],
-      win: [392, 493.88, 587.33, 783.99, 987.77],
+      shot: [1040 + streak * 95], wrong: [145], impact: [110, 63],
+      explode: [138, 400 + Math.min(5, streak) * 90], wave: [440, 660, 880],
+      win: [440, 554, 660, 880, 1109],
     };
     for (const [i, hz] of tones[effect].entries()) {
       const oscillator = ctx.createOscillator();
       const envelope = ctx.createGain();
-      const when = ctx.currentTime + i * (effect === 'win' ? 0.13 : 0.065);
-      oscillator.type = effect === 'breach' ? 'triangle' : 'sine';
-      oscillator.frequency.value = hz;
+      const when = ctx.currentTime + i * (effect === 'win' ? 0.12 : 0.075);
+      const duration = effect === 'shot' ? 0.11 : effect === 'impact' || effect === 'explode' ? 0.32 : 0.19;
+      oscillator.type = effect === 'impact' || (effect === 'explode' && i === 0) ? 'sawtooth' : 'triangle';
+      oscillator.frequency.setValueAtTime(hz, when);
+      oscillator.frequency.exponentialRampToValueAtTime(hz * (effect === 'shot' ? 0.26 : effect === 'impact' || effect === 'explode' ? 0.42 : 1), when + duration);
       envelope.gain.setValueAtTime(0.001, when);
-      envelope.gain.exponentialRampToValueAtTime(0.20, when + 0.01);
-      envelope.gain.exponentialRampToValueAtTime(0.001, when + 0.65);
+      envelope.gain.exponentialRampToValueAtTime(0.16, when + 0.008);
+      envelope.gain.exponentialRampToValueAtTime(0.001, when + duration);
       oscillator.connect(envelope).connect(bus);
       oscillator.onended = () => { oscillator.disconnect(); envelope.disconnect(); };
       oscillator.start(when);
-      oscillator.stop(when + 0.7);
+      oscillator.stop(when + duration + 0.015);
     }
   }
 }

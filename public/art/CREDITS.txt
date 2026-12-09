@@ -1,9 +1,5 @@
-Lantern Keep artwork
+Orbital Intercept artwork
 
-The battlefield (keep.webp), victory scene (dawn.webp) and sixteen-sprite atlas (sprites.webp) were created with the built-in ImageGen tool for this game. The lantern icon (lantern.png) is the lantern cell of the atlas.
+orbit.webp is an original space backdrop generated with ImageGen for this game. The brief called for a deep navy star field, a rocky crescent planet at the upper right, a warm sunlit rim and a faint violet dust cloud.
 
-Battlefield prompt: a wide high-bit pixel-art night scene with a lantern-lit slate fortress on the right, a stone bridge across a cobalt river, layered blue mountains, pines, a crescent moon, gold fireflies, and a shadowed left side for the title. Full-bleed artwork without lettering or interface elements.
-
-Sprite atlas prompt: a transparent four-by-four sheet of individual retro RPG sprites with ink-navy outlines, gold highlights, and turquoise and violet shadows. In reading order: a walking cottage, lantern, compass, feather; knight, crescent moon, anchor, mushroom; hourglass, crystal, windmill, telescope; lightning, observatory, storm dragon, storm wisp.
-
-Victory scene prompt: relight the same castle, road, river and bridge in radiant early dawn. Preserve the pixel art and viewpoint, clear the moon and storm, add golden sunlight to the stone and trees, turquoise sky, bright river reflections, and rays behind the far mountains.
+The Kestrel interceptor, raiders and asteroids are original polygon models defined in src/models.ts. Their lighting, flight paths, engine trails, targeting marks and laser effects are rendered live. interceptor.svg is the game's flight insignia.

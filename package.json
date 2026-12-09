@@ -1,5 +1,5 @@
 {
-  "name": "lantern-keep",
+  "name": "spelling-attack",
   "version": "1.0.0",
   "private": true,
   "type": "module",
@@ -11,8 +11,7 @@
     "test:browser": "playwright test"
   },
   "dependencies": {
-    "@fontsource/barlow": "^5.2.0",
-    "@fontsource/cinzel": "^5.2.0"
+    "@fontsource/barlow": "^5.2.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.0",
