@@ -1,0 +1,24 @@
+Lantern Keep's bundled English voice
+
+flite-slt.wasm contains the CMU Flite synthesis engine, the CMU English
+lexicon, English letter-to-sound rules, and the CMU US SLT voice. These
+components were compiled from unmodified upstream Flite sources at
+https://github.com/festvox/flite/tree/6c9f20dc915b17f5619340069889db0aa007fcdc
+The original Flite authors include Alan W Black and Kevin A. Lenzo at
+Carnegie Mellon University. The CMU ARCTIC recordings are by the Language
+Technologies Institute at Carnegie Mellon University.
+
+The local build uses Zig 0.13.0's C compiler and wasm32-wasi runtime. It
+links only Flite's core, cmulex, usenglish and cmu_us_slt. It uses the
+upstream WASI error mode, disabled sockets, audio driver "none", stdio and
+the "none" memory mapping implementation. It exports the WASI reactor
+initializer, malloc, free, flite_init, register_cmu_us_slt,
+flite_text_to_wave, delete_wave and memory. It was built with -O2,
+-mexec-model=reactor, --gc-sections, --strip-all and a 1 MiB stack.
+The JavaScript browser adapter in flite-worker.js is part of Lantern Keep.
+SHA-256 of flite-slt.wasm:
+96e0db5625a876b32f9f2a142f7e8e790a94b91b60c7c89da777ad630c7f82af
+
+FLITE-LICENSE.txt contains upstream Flite's full COPYING file.
+ARCTIC-LICENSE.txt contains the CMU ARCTIC voice notice.
+RUNTIME-LICENSES.txt includes component notices and compiler runtime terms.
