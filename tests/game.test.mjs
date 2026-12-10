@@ -21,16 +21,23 @@ test('every flight shuffles the same twenty simple words exactly once',()=>{
   assert.deepEqual([...a.pending].sort((x,y)=>x-y),WORDS.map((_,i)=>i));
   assert.ok(formation(a).length>1);
   assert.match(cueFor(WORDS.indexOf('sun')),/sky/i);
+  assert.equal(cueFor(WORDS.indexOf('nest')),'Nest. A bird builds a nest.');
 });
 
-test('every mission word ships with its own MP3 recording',()=>{
+test('every mission word ships with its own lossless recording',()=>{
   const directory=new URL('../public/voice/',import.meta.url);
   const filenames=readdirSync(directory).filter(name=>name!=='CREDITS.txt');
-  assert.deepEqual(filenames.sort(),WORDS.map(word=>word+'.mp3').sort());
+  assert.deepEqual(filenames.sort(),WORDS.map(word=>word+'.wav').sort());
   const hashes=new Set();
   for (const word of WORDS) {
-    const clip=readFileSync(new URL(word+'.mp3',directory));
+    const clip=readFileSync(new URL(word+'.wav',directory));
     assert.ok(clip.length>1024,word+' is missing audio data');
+    assert.equal(clip.toString('ascii',0,4),'RIFF',word);
+    assert.equal(clip.toString('ascii',8,12),'WAVE',word);
+    assert.equal(clip.readUInt16LE(20),1,word);
+    assert.equal(clip.readUInt16LE(22),1,word);
+    assert.equal(clip.readUInt32LE(24),24000,word);
+    assert.equal(clip.readUInt16LE(34),16,word);
     hashes.add(createHash('sha256').update(clip).digest('hex'));
   }
   assert.equal(hashes.size,WORDS.length);

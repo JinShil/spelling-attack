@@ -53,7 +53,7 @@ async function observeRealRecordings(page) {
     };
   });
 }
-const wordHeard = page=>page.evaluate(()=>window.testVoice.calls.at(-1).match(/\/voice\/([a-z]+)\.mp3$/)[1]);
+const wordHeard = page=>page.evaluate(()=>window.testVoice.calls.at(-1).match(/\/voice\/([a-z]+)\.wav$/)[1]);
 const ready = page=>expect(page.locator('#signal-label')).toHaveText('SIGNAL LOCKED');
 const launch = page=>page.getByRole('button',{name:'Launch mission'}).click();
 const expectSlots = (row, word, typed='') => expect(row.locator(':scope > span')).toHaveText(
@@ -162,7 +162,7 @@ test('the full mission clears exactly twenty individual words and offers an unti
   expect(new Set(heard).size).toBe(20);
   const invalidClips=await page.evaluate(async()=>{
     const clips=new Set(window.testVoice.calls);
-    const decoder=new OfflineAudioContext(1,1,22050);
+    const decoder=new OfflineAudioContext(1,1,24000);
     const quiet=[];
     for (const url of clips) {
       const response=await fetch(url);
@@ -186,7 +186,7 @@ test('the full mission clears exactly twenty individual words and offers an unti
 });
 
 test('a failed word recording pauses the flight and retry plays that same file from the site',async({page,baseURL})=>{
-  expect(await page.evaluate(()=>new Audio().canPlayType('audio/mpeg'))).toMatch(/maybe|probably/);
+  expect(await page.evaluate(()=>new Audio().canPlayType('audio/wav'))).toMatch(/maybe|probably/);
   await observeRealRecordings(page);
   let available=false;
   const attempts=[],requests=[];
@@ -194,7 +194,7 @@ test('a failed word recording pauses the flight and retry plays that same file f
   // Native WebKit media requests can bypass Playwright's route interception.
   // Serve a real HTTP failure, then forward the identical URL to the static preview.
   const server=createServer((request,response)=>{
-    if (/\/voice\/[a-z]+\.mp3$/.test(request.url)) {
+    if (/\/voice\/[a-z]+\.wav$/.test(request.url)) {
       attempts.push(request.url);
       if (!available) {
         response.writeHead(503,{'Cache-Control':'no-store'}).end();

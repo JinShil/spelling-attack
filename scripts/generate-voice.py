@@ -1,59 +1,72 @@
-"""Render the mission cues as mono MP3 files with local Piper and FFmpeg."""
+"""Render the mission cues as 24 kHz mono WAV with Qwen3-TTS."""
 
 import argparse
-import io
 import json
+import math
+import os
 from pathlib import Path
+import struct
 import subprocess
 from tempfile import TemporaryDirectory
 import wave
 
-import onnxruntime
-from piper_tts import PiperVoice, SynthesisConfig
-
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEAKER = "p2531"  # LibriTTS reader Greg Weeks
+TAKE_SEEDS = {
+    "bed": 378, "bird": 378, "cat": 378, "cup": 378,
+    "duck": 2019, "hat": 16, "lamp": 812, "map": 16,
+}
+
+
+def match_volume(path):
+    with wave.open(str(path), "rb") as recording:
+        params = recording.getparams()
+        if (params.nchannels, params.sampwidth, params.framerate) != (1, 2, 24000):
+            raise ValueError(f"{path.name} must be 24 kHz mono PCM16")
+        samples = [sample for (sample,) in struct.iter_unpack("<h", recording.readframes(params.nframes))]
+    peak = max(map(abs, samples), default=0)
+    if peak == 0:
+        raise ValueError(f"{path.name} contains no audio")
+    rms = math.sqrt(sum(sample * sample for sample in samples) / len(samples))
+    # Use one gain per recording to even out playback volume and leave peak headroom.
+    gain = min(3100 / rms, 27800 / peak)
+    leveled = struct.pack(f"<{len(samples)}h", *(round(sample * gain) for sample in samples))
+    with wave.open(str(path), "wb") as recording:
+        recording.setparams(params)
+        recording.writeframes(leveled)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("model", type=Path, help="Path to en_US-libritts-high.onnx, beside its .onnx.json config")
-    parser.add_argument("--ffmpeg", default="ffmpeg", help="FFmpeg executable with libmp3lame")
+    parser.add_argument("model", type=Path, help="Path to the Qwen3-TTS 0.6B CustomVoice Q8_0 GGUF for speech.cpp")
+    parser.add_argument("--speech", default="speech", help="Path to the speech.cpp executable")
     args = parser.parse_args()
+    if not args.model.is_file():
+        parser.error(f"Model file does not exist: {args.model}")
     manifest = subprocess.check_output(
         ["node", "--experimental-strip-types", "--input-type=module", "-e",
          "import { WORDS, cueFor } from './src/game.ts'; "
          "console.log(JSON.stringify(WORDS.map((word, id) => [word, cueFor(id)])));"],
         cwd=ROOT, text=True,
     )
-    onnxruntime.set_seed(478)
-    voice = PiperVoice.load(args.model)
-    settings = SynthesisConfig(
-        speaker_id=voice.config.speaker_id_map[SPEAKER],
-        length_scale=1.16,
-        noise_scale=0.35,
-        noise_w_scale=0.2,
-        volume=0.84,
-        sentence_silence=0.18,
-    )
     output = ROOT / "public" / "voice"
     output.mkdir(exist_ok=True)
-    with TemporaryDirectory(dir=output.parent) as staging:
+    threads = str(min(8, os.cpu_count() or 1))
+    with TemporaryDirectory(dir=ROOT) as staging:
+        staging = Path(staging)
         clips = []
         for word, cue in json.loads(manifest):
             text = cue[0].upper() + cue[1:]
             if not text.endswith((".", "!", "?")):
                 text += "."
-            master = io.BytesIO()
-            with wave.open(master, "wb") as clip:
-                voice.synthesize_wav(text, clip, settings)
-            path = Path(staging) / f"{word}.mp3"
+            path = staging / f"{word}.wav"
             subprocess.run(
-                [args.ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "wav", "-i", "pipe:0",
-                 "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k", str(path)],
-                input=master.getvalue(), check=True,
+                [args.speech, "tts", str(args.model), "--device", "cpu", "--threads", threads,
+                 "--voice", "aiden", "--language", "en", "--seed", str(TAKE_SEEDS.get(word, 478)),
+                 "--temperature", "0.65", "-o", str(path), text],
+                check=True,
             )
+            match_volume(path)
             clips.append(path)
         for clip in clips:
             clip.replace(output / clip.name)

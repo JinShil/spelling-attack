@@ -31,9 +31,8 @@ export function isFlying(flight: Flight) { return flight.shields > 0 && flight.p
 export function cueFor(id: number) {
   const word = WORDS[id];
   if (word === 'sun') return 'Sun. The sun lights the sky.';
-  // These cues use a different intonation to make the opening consonant clearer.
-  if (word === 'hat') return 'Hat?';
-  if (word === 'ship') return 'Ship!';
+  if (word === 'nest') return 'Nest. A bird builds a nest.';
+  if (word === 'pen') return 'Pen. Write with a pen.';
   return word;
 }
 

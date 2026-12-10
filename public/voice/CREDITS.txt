@@ -1,14 +1,13 @@
 Orbital Intercept voice recordings
 
-The word cues were synthesized with the Piper en_US-libritts-high model, using
-speaker p2531 (Greg Weeks). The clips use original cue text and were encoded
-as mono MP3 for playback in the game.
+The word cues were generated offline with Qwen3-TTS-12Hz-0.6B-CustomVoice
+using Aiden, the model's American male voice. The clips were volume-matched
+and saved as uncompressed 24 kHz mono PCM WAVs.
 
-Piper voice model and configuration
-https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/libritts/high
+Qwen3-TTS model and voice descriptions
+https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
+https://github.com/QwenLM/Qwen3-TTS#python-package-usage
 
-Model training data
-Heiga Zen et al., LibriTTS: A Corpus Derived from LibriSpeech for Text-to-Speech.
-The LibriTTS dataset is licensed under Creative Commons Attribution 4.0.
-https://www.openslr.org/60/
-https://creativecommons.org/licenses/by/4.0/
+Q8_0 model conversion and local generator
+https://huggingface.co/sakasegawa/Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF
+https://github.com/nyosegawa/speech.cpp/releases/tag/v0.15.0
