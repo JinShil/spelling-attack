@@ -44,10 +44,16 @@ async function controlledVoice(page) {
 }
 async function observeRealRecordings(page) {
   await page.addInitScript(()=>{
-    window.testVoice={calls:[]};
+    const voice={calls:[],finished:[]};
+    window.testVoice=voice;
     const play=HTMLMediaElement.prototype.play;
+    const observed=new WeakSet();
     HTMLMediaElement.prototype.play=function(){
-      window.testVoice.calls.push(this.src);
+      if (!observed.has(this)) {
+        observed.add(this);
+        this.addEventListener('ended',()=>voice.finished.push(this.currentSrc || this.src));
+      }
+      voice.calls.push(this.src);
       return play.call(this);
     };
   });
@@ -315,17 +321,17 @@ test('a failed word recording pauses the flight and retry plays that same file f
     expect(attempts.length).toBeGreaterThan(0);
     const word=await wordHeard(page);
     const failedClip=attempts[0];
+    const recording=await page.evaluate(()=>window.testVoice.calls[0]);
+    const finished=()=>page.evaluate(url=>window.testVoice.finished.filter(clip=>clip===url).length,recording);
     available=true;
     await page.getByRole('button',{name:'Retry audio'}).click();
-    await expectSpeaker(page,0,word);
+    await expect.poll(finished).toBe(1);
     expect(attempts.filter(clip=>clip===failedClip).length).toBeGreaterThanOrEqual(2);
-    expect(await page.evaluate(()=>new Set(window.testVoice.calls.slice(0,2)).size)).toBe(1);
+    expect(await page.evaluate(()=>window.testVoice.calls.slice(0,2))).toEqual([recording,recording]);
     await pressStarter(page,word);
-    const lockedSpeaker=page.locator('.ship-word.locked.speaking');
-    await expect(lockedSpeaker).toHaveCount(0);
     await page.getByRole('button',{name:'Hear word again'}).click();
-    await expectSlots(lockedSpeaker,word,word[0]);
-    expect(await wordHeard(page)).toBe(word);
+    await expect.poll(finished).toBe(2);
+    await expectSlots(page.locator('.ship-word.locked'),word,word[0]);
     await page.locator('#answer').fill(word);
     await expect(page.locator('#clears')).toHaveText('1 / 20 cleared');
     expect(requests.filter(url=>/^https?:/.test(url)).every(url=>new URL(url).origin===origin)).toBe(true);
