@@ -1,0 +1,509 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Microsoft.Playwright;
+using SpellingAttack.Core;
+using Xunit;
+using static Microsoft.Playwright.Assertions;
+
+namespace SpellingAttack.BrowserTests;
+
+public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<PublishedSite>
+{
+    public static TheoryData<string> Layouts => new() { "Desktop Chrome", "Pixel 7", "iPhone 13" };
+    private static ILocator Button(IPage page, string name) => page.GetByRole(AriaRole.Button, new() { Name = name, Exact = true });
+    private static ILocator Row(IPage page, int index) => page.Locator("#ship-words > .ship-word").Nth(index);
+    private static Task Selecting(IPage page) => Expect(page.Locator("#signal-label")).ToHaveTextAsync("SELECT A SHIP");
+    private static Task Targeting(IPage page) => Expect(page.Locator("#signal-label")).ToHaveTextAsync("TARGET LOCKED");
+    private static Task Slots(ILocator row, string word, string typed = "") => Expect(row.Locator(":scope > span")).ToHaveTextAsync(
+        Enumerable.Range(0, word.Length).Select(i => i < typed.Length ? typed[i].ToString() : "").ToArray());
+    private static async Task<string> WordHeard(IPage page) =>
+        Path.GetFileNameWithoutExtension(new Uri(await page.EvaluateAsync<string>("testVoice.calls.at(-1)")).AbsolutePath);
+    private static async Task<Pilot> Saved(IPage page) =>
+        PilotSave.Read(await page.EvaluateAsync<string>("k => localStorage.getItem(k)", PilotSave.Key), null, false);
+    private static async Task Speaker(IPage page, int index, string word)
+    {
+        var row = Row(page, index);
+        await Expect(row).ToHaveClassAsync(new Regex(@"\bspeaking\b"));
+        Assert.Equal(word, await WordHeard(page));
+        await Slots(row, word);
+    }
+    private static async Task Start(IPage page, string word)
+    {
+        await Selecting(page);
+        await page.Locator("#answer").PressAsync(word[..1]);
+        await Targeting(page);
+    }
+    private static async Task<string> TargetSpeaker(IPage page)
+    {
+        await Selecting(page);
+        await Expect(page.Locator(".ship-word.speaking")).ToHaveCountAsync(1);
+        var word = await WordHeard(page);
+        await Start(page, word);
+        await Slots(page.Locator(".ship-word.locked"), word, word[..1]);
+        return word;
+    }
+    private static async Task Launch(IPage page)
+    {
+        await page.GotoAsync("./");
+        await Button(page, "Launch mission").ClickAsync();
+        await Selecting(page);
+    }
+    private static Task Screenshot(IPage page, string device, string name) =>
+        page.ScreenshotAsync(new() { Path = Path.Combine(PublishedSite.Root, "artifacts", "screenshots", device, name + ".png"), Scale = ScreenshotScale.Css });
+
+    [Theory, MemberData(nameof(Layouts))]
+    public async Task StartingShipsSpeakInTurnAndOnlyRevealTypedLetters(string device)
+    {
+        await using var context = await site.NewContext(device, false);
+        var page = await context.NewPageAsync();
+        var errors = new List<string>();
+        page.PageError += (_, e) => errors.Add(e);
+        await page.GotoAsync("./");
+        await Expect(page.GetByRole(AriaRole.Heading, new() { NameRegex = new("orbital\\s*intercept", RegexOptions.IgnoreCase) })).ToBeVisibleAsync();
+        await Expect(page.Locator("input[type=file],textarea")).ToHaveCountAsync(0);
+        await Expect(page.Locator("#ships")).ToHaveAttributeAsync("data-renderer", new Regex("^(webgl|software-3d)$"));
+        Assert.True(await page.EvaluateAsync<bool>("document.documentElement.scrollWidth <= innerWidth"));
+        await page.EvaluateAsync("document.fonts.ready.then(() => true)");
+        await Screenshot(page, device, "hangar");
+        await Button(page, "How to play").ClickAsync();
+        await Expect(page.GetByRole(AriaRole.Dialog)).ToContainTextAsync("Each correct letter fires a laser");
+        await Button(page, "Got it").ClickAsync();
+        await Button(page, "Cadet, Relaxed speed").ClickAsync();
+        await Button(page, "Launch mission").ClickAsync();
+        await Selecting(page);
+        var answer = page.GetByRole(AriaRole.Textbox, new() { Name = "Your spelling" });
+        var slots = page.Locator("#slots");
+        var locked = page.Locator(".ship-word.locked");
+        var words = (await Saved(page)).Flight!.Ships.Select(s => s.Word).ToArray();
+        await Expect(page.Locator(".ship-word.waiting")).ToHaveCountAsync(words.Length);
+        await Expect(page.Locator(".ship-word > span:not(:empty)")).ToHaveCountAsync(0);
+        await Expect(answer).ToHaveAccessibleDescriptionAsync("Listen for the incoming words.");
+        for (var i = 0; i < words.Length; i++)
+        {
+            await Speaker(page, i, words[i]);
+            await Expect(locked).ToHaveCountAsync(0);
+            await Expect(answer).ToHaveValueAsync("");
+            if (i == 0) await Screenshot(page, device, "listening");
+            await page.EvaluateAsync("testVoice.finish()");
+        }
+        await Expect(page.Locator(".ship-word.speaking")).ToHaveCountAsync(0);
+        Assert.Equal(words.Length, await page.EvaluateAsync<int>("testVoice.calls.length"));
+        var word = words[0];
+        await Start(page, word);
+        await Slots(slots, word, word[..1]);
+        await Slots(locked, word, word[..1]);
+        await Expect(answer).ToHaveAccessibleDescriptionAsync(word.Length + " letters");
+        Assert.Equal("answer", await slots.Locator("span").First.EvaluateAsync<string>("e => { const r=e.getBoundingClientRect(); return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.id; }"));
+        Assert.DoesNotMatch(new Regex($@"\b{word}\b", RegexOptions.IgnoreCase), await page.Locator("body").InnerTextAsync());
+        await Expect(page.Locator(".ship-word.waiting > span:not(:empty)")).ToHaveCountAsync(0);
+        await Screenshot(page, device, "intercept");
+        await answer.PressAsync("z");
+        await Expect(page.Locator("#feedback")).ToHaveTextAsync("Try that letter again.");
+        await Expect(answer).ToHaveValueAsync(word[..1]);
+        await Expect(page.Locator("#shields .charged")).ToHaveCountAsync(3);
+        await answer.PressAsync("Backspace");
+        await Expect(answer).ToHaveValueAsync(word[..1]);
+        await Slots(locked, word, word[..1]);
+        await answer.PressSequentiallyAsync(word[1..^1]);
+        await Slots(slots, word, word[..^1]);
+        await Task.WhenAll(Slots(page.Locator(".ship-word.cleared"), word, word), answer.PressAsync(word[^1..]));
+        await Expect(page.Locator("#clears")).ToHaveTextAsync("1 / 20 cleared");
+        await Selecting(page);
+        await Expect(answer).ToHaveValueAsync("");
+        await Start(page, words[1]);
+        await Slots(locked, words[1], words[1][..1]);
+        Assert.Equal(1, await page.EvaluateAsync<int>("testVoice.maximum"));
+        Assert.Empty(errors);
+    }
+
+    [Theory, MemberData(nameof(Layouts))]
+    public async Task ClearingATargetGivesTheClosestShipTheNextTransmission(string device)
+    {
+        await using var context = await site.NewContext(device, false);
+        var page = await context.NewPageAsync();
+        var flight = new Flight(Pace.Cadet, Enumerable.Range(0, 20));
+        var data = JsonNode.Parse(PilotSave.Write(new Pilot { Flight = flight }))!;
+        data["flight"]!["ships"]![2]!["progress"] = .45;
+        await page.AddInitScriptAsync($"localStorage.setItem('{PilotSave.Key}',{JsonSerializer.Serialize(data.ToJsonString())})");
+        await page.GotoAsync("./");
+        await Button(page, "Resume mission").ClickAsync();
+        for (var i = 0; i < flight.Ships.Count; i++)
+        {
+            await Speaker(page, i, flight.Ships[i].Word);
+            await page.EvaluateAsync("testVoice.finish()");
+        }
+        await Expect(page.Locator(".ship-word.speaking")).ToHaveCountAsync(0);
+        await page.Keyboard.PressAsync("Space");
+        await Speaker(page, 0, "cat");
+        await page.Locator("#answer").FillAsync("dog");
+        await Expect(page.Locator("#clears")).ToHaveTextAsync("1 / 20 cleared");
+        await Speaker(page, 0, "cat");
+        await page.EvaluateAsync("testVoice.finish()");
+        await Speaker(page, 1, "sun");
+        Assert.Equal(1, await page.EvaluateAsync<int>("testVoice.maximum"));
+    }
+
+    [Theory, MemberData(nameof(Layouts))]
+    public async Task KeyboardCyclesReplaysAndReleasesTheLock(string device)
+    {
+        await using var context = await site.NewContext(device, false);
+        var page = await context.NewPageAsync();
+        await Launch(page);
+        var flight = (await Saved(page)).Flight!;
+        var words = flight.Ships.Select(s => s.Word).ToArray();
+        var first = words[0];
+        var second = words[1];
+        var answer = page.Locator("#answer");
+        var locked = page.Locator(".ship-word.locked");
+        await Speaker(page, 0, first);
+        for (var i = 1; i <= words.Length; i++)
+        {
+            await page.Keyboard.PressAsync(i == 1 ? "Tab" : "Space");
+            await Expect(answer).ToBeFocusedAsync();
+            await Speaker(page, i % words.Length, words[i % words.Length]);
+            await Expect(locked).ToHaveCountAsync(0);
+        }
+        await page.Keyboard.PressAsync("Enter");
+        await Targeting(page);
+        await Slots(locked, first);
+        await Slots(page.Locator("#slots"), first);
+        await Expect(answer).ToHaveValueAsync("");
+        await Expect(page.Locator("#space-label")).ToHaveTextAsync("Replay");
+        await Expect(page.Locator("#enter-label")).ToHaveTextAsync("Release");
+        await answer.PressAsync(first[..1]);
+        var calls = await page.EvaluateAsync<int>("testVoice.calls.length");
+        await page.Keyboard.PressAsync("Space");
+        Assert.Equal(calls + 1, await page.EvaluateAsync<int>("testVoice.calls.length"));
+        Assert.Equal(first, await WordHeard(page));
+        await page.Keyboard.PressAsync("Tab");
+        await Speaker(page, 1, second);
+        await Slots(locked, first, first[..1]);
+        await page.Keyboard.PressAsync("Space");
+        await Slots(page.Locator(".ship-word.locked.speaking"), first, first[..1]);
+        await Expect(answer).ToHaveValueAsync(first[..1]);
+        await page.Keyboard.PressAsync("Enter");
+        await Selecting(page);
+        await Expect(locked).ToHaveCountAsync(0);
+        await Expect(answer).ToHaveValueAsync("");
+        await Expect(page.Locator("#space-label")).ToHaveTextAsync("Next");
+        await Expect(page.Locator("#enter-label")).ToHaveTextAsync("Lock");
+        var released = (await Saved(page)).Flight!;
+        Assert.Null(released.Locked);
+        Assert.Equal("", released.Prefix);
+        Assert.Equal(0, released.Score);
+        Assert.Equal(flight.Pending, released.Pending);
+        await page.Keyboard.PressAsync("Space");
+        await Speaker(page, 1, second);
+        await page.EvaluateAsync("testVoice.finish()");
+        await Expect(page.Locator(".ship-word.speaking")).ToHaveCountAsync(0);
+        await Task.Delay(450);
+        await Expect(Row(page, 1)).ToHaveClassAsync(new Regex(@"\bcued\b"));
+        Assert.Equal(0, await page.EvaluateAsync<int>("testVoice.active"));
+        await Screenshot(page, device, "keyboard-cue");
+        await page.Keyboard.PressAsync("Enter");
+        await Slots(locked, second);
+        await Slots(page.Locator("#slots"), second);
+        await Expect(answer).ToHaveValueAsync("");
+        await Expect(page.Locator("#score")).ToHaveTextAsync("0");
+        await answer.PressSequentiallyAsync(second);
+        await Expect(page.Locator("#clears")).ToHaveTextAsync("1 / 20 cleared");
+        Assert.Equal(1, await page.EvaluateAsync<int>("testVoice.maximum"));
+    }
+
+    [Theory, MemberData(nameof(Layouts))]
+    public async Task QueuedReplayWaitsThenFreezesApproachAndSurvivesPause(string device)
+    {
+        await using var context = await site.NewContext(device, false);
+        var page = await context.NewPageAsync();
+        await Launch(page);
+        var ships = (await Saved(page)).Flight!.Ships;
+        var first = ships[0].Word;
+        var word = ships[1].Word;
+        var replay = Button(page, "Hear word again");
+        var locked = page.Locator(".ship-word.locked.speaking");
+        await Speaker(page, 0, first);
+        await Start(page, word);
+        await Expect(replay).ToBeEnabledAsync();
+        await replay.ClickAsync();
+        await Expect(replay).ToBeDisabledAsync();
+        await Speaker(page, 0, first);
+        var range = page.Locator("#range-fill");
+        var approaching = await range.GetAttributeAsync("style");
+        await Expect(range).Not.ToHaveAttributeAsync("style", approaching!);
+        await page.EvaluateAsync("testVoice.finish()");
+        await Slots(locked, word, word[..1]);
+        Assert.Equal(word, await WordHeard(page));
+        var frozen = await range.GetAttributeAsync("style");
+        await Task.Delay(180);
+        await Expect(range).ToHaveAttributeAsync("style", frozen!);
+        await page.EvaluateAsync("window.oldEnd = testVoice.late; void 0");
+        await page.Keyboard.PressAsync("Escape");
+        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Flight paused" })).ToBeVisibleAsync();
+        Assert.Equal(0, await page.EvaluateAsync<int>("testVoice.active"));
+        await Expect(page.Locator(".ship-word.speaking")).ToHaveCountAsync(0);
+        await Button(page, "Resume flight").ClickAsync();
+        await Slots(locked, word, word[..1]);
+        await page.EvaluateAsync("oldEnd()");
+        await Slots(locked, word, word[..1]);
+        await Expect(page.Locator("#answer")).ToHaveValueAsync(word[..1]);
+        await Slots(page.Locator("#slots"), word, word[..1]);
+        await page.Locator("#answer").FillAsync(word);
+        await Expect(page.Locator("#clears")).ToHaveTextAsync("1 / 20 cleared");
+        await Selecting(page);
+        await Expect(page.Locator(".ship-word.waiting.speaking")).ToHaveCountAsync(1);
+        Assert.NotEqual(word, await WordHeard(page));
+        Assert.Equal(1, await page.EvaluateAsync<int>("testVoice.maximum"));
+    }
+
+    [Theory, MemberData(nameof(Layouts))]
+    public async Task ReloadResumesTheSameWordInAKeyboardSizedViewport(string device)
+    {
+        await using var context = await site.NewContext(device, false);
+        var page = await context.NewPageAsync();
+        await page.AddInitScriptAsync($"localStorage.setItem('{PilotSave.LegacyKey}', '{{\"list\":[\"unlisted\"]}}')");
+        await Launch(page);
+        var word = (await Saved(page)).Flight!.Ships[1].Word;
+        await Start(page, word);
+        await Button(page, "Pause flight").ClickAsync();
+        await Button(page, "Return to hangar").ClickAsync();
+        await page.ReloadAsync();
+        await Button(page, "Resume mission").ClickAsync();
+        await Targeting(page);
+        await Slots(page.Locator(".ship-word.locked.speaking"), word, word[..1]);
+        Assert.Equal(word, await WordHeard(page));
+        await Expect(page.Locator("#answer")).ToHaveValueAsync(word[..1]);
+        await Slots(page.Locator("#slots"), word, word[..1]);
+        await page.SetViewportSizeAsync(390, 355);
+        await page.WaitForFunctionAsync("""
+            [...document.querySelectorAll('#answer,[data-action=replay]')].every(el => {
+                const r=el.getBoundingClientRect(); return r.top>=0 && r.bottom<=356 && r.width>30;
+            })
+            """);
+        await page.Locator("#answer").FillAsync(word);
+        await Expect(page.Locator("#clears")).ToHaveTextAsync("1 / 20 cleared");
+    }
+
+    [Fact]
+    public async Task FullMissionPlaysTwentyDistinctRecordingsAndOffersUntimedPractice()
+    {
+        await using var context = await site.NewContext("Desktop Chrome", true);
+        var page = await context.NewPageAsync();
+        await Launch(page);
+        var words = new List<string>();
+        for (var i = 0; i < Vocabulary.Words.Count; i++)
+        {
+            var word = await TargetSpeaker(page);
+            words.Add(word);
+            await Expect(page.Locator(".ship-word.locked.speaking")).ToHaveCountAsync(0);
+            await Expect(page.Locator("#wave")).ToHaveTextAsync($"{1 + i / 5:00} / 04");
+            if (i == 0) await page.Locator("#answer").FillAsync("z");
+            await page.Locator("#answer").FillAsync(word);
+            await Expect(page.Locator("#clears")).ToHaveTextAsync($"{i + 1} / 20 cleared");
+        }
+        var results = page.GetByRole(AriaRole.Heading, new() { Name = "Sector cleared!" });
+        await Expect(results).ToBeVisibleAsync();
+        Assert.Equal(20, words.Distinct().Count());
+        var invalid = await page.EvaluateAsync<string[]>("""
+            async () => {
+                const quiet = [], decoder = new OfflineAudioContext(1,1,24000);
+                for (const url of new Set(testVoice.calls)) {
+                    const response = await fetch(url);
+                    const audio = await decoder.decodeAudioData(await response.arrayBuffer());
+                    const samples = audio.getChannelData(0);
+                    const energy = samples.reduce((sum,sample) => sum + sample*sample, 0)/samples.length;
+                    if (audio.duration < .2 || energy < .0001) quiet.push(url);
+                }
+                return quiet;
+            }
+            """);
+        Assert.Empty(invalid);
+        var saved = await Saved(page);
+        Assert.Null(saved.Flight);
+        Assert.True(saved.Best > 2000);
+        await Button(page, "Practice tricky words").ClickAsync();
+        await Expect(page.Locator("#seconds")).ToHaveTextAsync("Untimed");
+        Assert.Equal(words[0], await TargetSpeaker(page));
+        await Slots(page.Locator("#slots"), words[0], words[0][..1]);
+        await page.Locator("#answer").FillAsync(words[0]);
+        await Expect(results).ToBeVisibleAsync();
+        await Button(page, "Return to hangar").ClickAsync();
+        await page.ReloadAsync();
+        await Expect(Button(page, "Launch mission")).ToBeVisibleAsync();
+        await Expect(page.Locator("#best")).ToHaveTextAsync(saved.Best.ToString("N0", CultureInfo.InvariantCulture));
+    }
+
+    [Theory, MemberData(nameof(Layouts))]
+    public async Task FailedRecordingPausesUntilTheSameFileCanBePlayed(string device)
+    {
+        await using var context = await site.NewContext(device, true);
+        var page = await context.NewPageAsync();
+        Assert.Matches("maybe|probably", await page.EvaluateAsync<string>("new Audio().canPlayType('audio/wav')"));
+        site.RecordingRequests.Clear();
+        site.FailVoice = true;
+        var requests = new List<Uri>();
+        page.Request += (_, req) => requests.Add(new Uri(req.Url));
+        try
+        {
+            await page.GotoAsync("./");
+            Assert.Empty(site.RecordingRequests);
+            await Button(page, "Launch mission").ClickAsync();
+            await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Reconnect audio" })).ToBeVisibleAsync(new() { Timeout = 15000 });
+            var failed = site.RecordingRequests.First();
+            var word = await WordHeard(page);
+            var url = await page.EvaluateAsync<string>("testVoice.calls[0]");
+            site.FailVoice = false;
+            await Button(page, "Retry audio").ClickAsync();
+            const string finished = "([url,n]) => testVoice.finished.filter(clip => clip === url).length === n";
+            await page.WaitForFunctionAsync(finished, new object[] { url, 1 });
+            Assert.True(site.RecordingRequests.Count(p => p == failed) >= 2);
+            Assert.Equal([url, url], await page.EvaluateAsync<string[]>("testVoice.calls.slice(0,2)"));
+            await Start(page, word);
+            await Button(page, "Hear word again").ClickAsync();
+            await page.WaitForFunctionAsync(finished, new object[] { url, 2 });
+            await Slots(page.Locator(".ship-word.locked"), word, word[..1]);
+            await page.Locator("#answer").FillAsync(word);
+            await Expect(page.Locator("#clears")).ToHaveTextAsync("1 / 20 cleared");
+            Assert.All(requests.Where(u => u.Scheme is "http" or "https"), u => Assert.StartsWith(site.Url, u.AbsoluteUri, StringComparison.Ordinal));
+        }
+        finally { site.FailVoice = false; }
+    }
+
+    [Fact]
+    public async Task SoftwareRendererSurvivesAnImpactAndOffersPracticeForTheMissedWord()
+    {
+        await using var context = await site.NewContext("Desktop Chrome", false);
+        var page = await context.NewPageAsync();
+        await page.AddInitScriptAsync("""
+            const original = HTMLCanvasElement.prototype.getContext;
+            HTMLCanvasElement.prototype.getContext = function(type,...args) {
+                return type === 'webgl' ? null : original.call(this,type,...args);
+            };
+            """);
+        await Launch(page);
+        await Expect(page.Locator("#ships")).ToHaveAttributeAsync("data-renderer", "software-3d");
+        await Button(page, "Pause flight").ClickAsync();
+        await Button(page, "Return to hangar").ClickAsync();
+        var breached = await page.EvaluateAsync<int>("""
+            key => {
+                const data = JSON.parse(localStorage.getItem(key)), ship = data.flight.ships[1];
+                ship.progress = .995;
+                data.flight.shields = 1;
+                localStorage.setItem(key,JSON.stringify(data));
+                return ship.id;
+            }
+            """, PilotSave.Key);
+        await page.ReloadAsync();
+        await Button(page, "Resume mission").ClickAsync();
+        var result = page.GetByRole(AriaRole.Heading, new() { Name = "Shields down" });
+        await Expect(result).ToBeVisibleAsync();
+        await Button(page, "Practice tricky words").ClickAsync();
+        var word = await TargetSpeaker(page);
+        Assert.Equal(Vocabulary.Words[breached], word);
+        await page.Locator("#answer").FillAsync(word);
+        await Expect(result).ToBeVisibleAsync();
+    }
+
+    [Fact]
+    public async Task SettingsPersistAndHidingTheTabPausesAPartialWord()
+    {
+        await using var context = await site.NewContext("Desktop Chrome", false);
+        var page = await context.NewPageAsync();
+        await page.GotoAsync("./");
+        var settings = Button(page, "Sound and motion settings");
+        await settings.ClickAsync();
+        await page.Locator("[data-volume=voice]").PressAsync("Home");
+        await page.Locator("[data-volume=voice]").PressAsync("ArrowRight");
+        await page.Locator("[data-volume=effects]").PressAsync("Home");
+        await page.Locator("#motion").CheckAsync();
+        await Expect(page.Locator("#voice-value")).ToHaveTextAsync("16%");
+        await Expect(page.Locator("#effects-value")).ToHaveTextAsync("0%");
+        await Button(page, "Done").FocusAsync();
+        await page.Keyboard.PressAsync("Tab");
+        await Expect(Button(page, "Close")).ToBeFocusedAsync();
+        await page.Keyboard.PressAsync("Shift+Tab");
+        await Expect(Button(page, "Done")).ToBeFocusedAsync();
+        await page.Keyboard.PressAsync("Escape");
+        await Expect(settings).ToBeFocusedAsync();
+        await page.ReloadAsync();
+        await Expect(page.Locator("#app")).ToHaveClassAsync(new Regex(@"\breduced\b"));
+        var sound = (await Saved(page)).Settings;
+        Assert.Equal(16, sound.Voice);
+        Assert.Equal(0, sound.Effects);
+        Assert.True(sound.ReducedMotion);
+        await Button(page, "Launch mission").ClickAsync();
+        var word = await TargetSpeaker(page);
+        const string visibility = """
+            hidden => {
+                Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
+                document.dispatchEvent(new Event('visibilitychange'));
+            }
+            """;
+        await page.EvaluateAsync(visibility, true);
+        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Flight paused" })).ToBeVisibleAsync();
+        Assert.Equal(0, await page.EvaluateAsync<int>("testVoice.active"));
+        Assert.Equal(word[..1], (await Saved(page)).Flight!.Prefix);
+        await page.EvaluateAsync(visibility, false);
+        await Button(page, "Resume flight").ClickAsync();
+        await Expect(page.Locator("#answer")).ToHaveValueAsync(word[..1]);
+        await page.Locator("#answer").FillAsync(word);
+        await Expect(page.Locator("#clears")).ToHaveTextAsync("1 / 20 cleared");
+    }
+
+    [Fact]
+    public async Task ComposedInputCommitsOnceWhenBrowserStorageIsDisabled()
+    {
+        await using var context = await site.NewContext("Desktop Chrome", false);
+        var page = await context.NewPageAsync();
+        await page.AddInitScriptAsync("Object.defineProperty(window,'localStorage',{get(){throw new DOMException('Unavailable','SecurityError')}})");
+        await Launch(page);
+        await Expect(page.Locator(".ship-word.speaking")).ToHaveCountAsync(1);
+        var word = await WordHeard(page);
+        var answer = page.Locator("#answer");
+        await answer.EvaluateAsync("""
+            (el,word) => {
+                el.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+                el.value = word[0];
+                el.dispatchEvent(new InputEvent('input',{bubbles:true,isComposing:true}));
+            }
+            """, word);
+        await Selecting(page);
+        await answer.EvaluateAsync("""
+            el => {
+                el.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));
+                el.dispatchEvent(new InputEvent('input',{bubbles:true}));
+            }
+            """);
+        await Targeting(page);
+        await Slots(page.Locator("#slots"), word, word[..1]);
+        await answer.FillAsync(word);
+        await Expect(page.Locator("#clears")).ToHaveTextAsync("1 / 20 cleared");
+    }
+
+    [Fact]
+    public async Task CanvasKeepsDrawingIfTheBrowserReclaimsWebGL()
+    {
+        await using var context = await site.NewContext("Desktop Chrome", false);
+        var page = await context.NewPageAsync();
+        await Launch(page);
+        var canvas = page.Locator("#ships");
+        if (await canvas.GetAttributeAsync("data-renderer") == "webgl")
+        {
+            await canvas.EvaluateAsync("c => { window.loss = c.getContext('webgl').getExtension('WEBGL_lose_context'); loss.loseContext(); }");
+            await Expect(canvas).ToHaveAttributeAsync("data-renderer", "software-3d");
+            await page.WaitForFunctionAsync("""
+                () => {
+                    const c = document.querySelector('#fallback');
+                    return c.getContext('2d').getImageData(0,0,c.width,c.height).data.some(v => v !== 0);
+                }
+                """);
+            await page.EvaluateAsync("loss.restoreContext()");
+            await Expect(canvas).ToHaveAttributeAsync("data-renderer", "webgl");
+        }
+        else await Expect(page.Locator("#fallback")).ToBeVisibleAsync();
+        var word = await TargetSpeaker(page);
+        await page.Locator("#answer").FillAsync(word);
+        await Expect(page.Locator("#clears")).ToHaveTextAsync("1 / 20 cleared");
+    }
+}

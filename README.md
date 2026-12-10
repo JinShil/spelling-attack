@@ -16,38 +16,46 @@ Orbital Intercept is a browser-based 3D spelling arcade game. Launch the Kestrel
 
 ## Development
 
-Use Node.js 22.12 or newer and npm.
+To debug in Visual Studio Code, open the repository root, install the recommended C# Dev Kit extension, and press **F5** with **Debug Spelling Attack** selected. To try a C# breakpoint, set one inside `Flight.NewMission` in `src/SpellingAttack.Core/Flight.cs`, then click **Launch mission** in the browser.
+
+Orbital Intercept runs entirely in the browser as a standalone Blazor WebAssembly app. From the repository root, start the development server with the .NET 10 SDK.
 
 ```sh
-npm ci
-npm run dev
+dotnet run --project src/SpellingAttack
 ```
 
-Open the URL printed by Vite. The development and published sites use the `/spelling-attack/` base path.
+Open the local URL printed by the server. To build a static site for hosting, run the following command and serve the contents of `artifacts/site/wwwroot/`. Asset URLs resolve relative to the game's directory, including the GitHub Pages path `/spelling-attack/`.
 
 ```sh
-npm test
-npm run build
-npx playwright install chromium webkit
-npm run test:browser
+dotnet publish src/SpellingAttack -c Release -o artifacts/site
 ```
 
-The GitHub Actions workflow builds, tests and deploys `dist/` when changes land on `main`. GitHub Pages uses the GitHub Actions publishing source.
+Run the flight-rule, checkpoint and recording tests with `dotnet test tests/SpellingAttack.Tests`. For the full suite, build the solution and install the Playwright browsers once, then run the tests.
+
+```sh
+dotnet build -c Release
+pwsh tests/SpellingAttack.BrowserTests/bin/Release/net10.0/playwright.ps1 install chromium webkit
+dotnet test -c Release --no-build
+```
+
+The browser tests publish the Release app, serve it under `/spelling-attack/`, and exercise desktop Chromium, an Android layout and an iPhone WebKit layout. GitHub Actions deploys that tested static output when changes land on `main`.
 
 ## Implementation
 
-The mission uses the fixed `WORDS` array in `src/game.ts`. GitHub Pages serves one 24 kHz mono PCM WAV per word from `public/voice/`. A single audio player handles the initial announcement from each arriving ship and any replays. Ships keep approaching during their announcements. A requested replay pauses the approach until that recording ends. Ships and asteroids are local triangle meshes, rendered through WebGL or a depth-sorted Canvas renderer when WebGL is unavailable.
+The C# flight rules, vocabulary and checkpoint reader live in `src/SpellingAttack.Core/`. The reader accepts existing browser saves, including older checkpoints that tracked only the lead ship. The Blazor UI, radio scheduling, procedural meshes, camera, lighting and effects live in `src/SpellingAttack/`.
 
-The Barlow font license is in `public/fonts/` and the artwork credits are in `public/art/CREDITS.txt`.
+The game serves one 24 kHz mono PCM WAV per word. A single audio player handles announcements and replays. Ships keep approaching during announcements. A requested replay pauses the approach until the recording ends. WebGL draws the ships and asteroids. If its context is unavailable, C# projects, shades and depth-sorts the same triangles for Canvas. The two JavaScript modules in `wwwroot/` connect C# to browser drawing, audio, storage and input APIs.
+
+The static assets include the Barlow license and artwork credits. [Font license](src/SpellingAttack/wwwroot/fonts/Barlow-OFL.txt) · [Artwork credits](src/SpellingAttack/wwwroot/art/CREDITS.txt)
 
 ### Recording a word list
 
-When you edit `WORDS` in `src/game.ts`, run the generator from the project root with the .NET 10 SDK or later and `OPENAI_API_KEY` set in your shell. It creates a single 24 kHz mono PCM WAV for each new word using GPT-Audio-1.5’s Cedar voice. [Voice credits](public/voice/CREDITS.txt)
+The game and recording tool share `src/SpellingAttack.Core/words.txt`. Checkpoints use each word's zero-based position, so keep existing word IDs stable. After editing the vocabulary, run the generator from the project root with `OPENAI_API_KEY` set in your shell. It creates a single 24 kHz mono PCM WAV for each new word using GPT-Audio-1.5’s Cedar voice. [Voice credits](src/SpellingAttack/wwwroot/voice/CREDITS.txt)
 
 ```sh
 dotnet scripts/generate-voice.cs
 ```
 
-Use `dotnet scripts/generate-voice.cs -- nest pen` to record those words again, or `dotnet scripts/generate-voice.cs -- --replace` to record the full list again. Review the recordings, remove WAVs for retired words, and commit the clips in `public/voice/` with the vocabulary change. When replacing existing clips, increment the URL revision in `src/audio.ts`.
+Use `dotnet scripts/generate-voice.cs -- nest pen` to record those words again, or `dotnet scripts/generate-voice.cs -- --replace` to record the full list again. Review the recordings, remove WAVs for retired words, and commit the clips in `src/SpellingAttack/wwwroot/voice/` with the vocabulary change. When replacing existing clips, increment the URL revision in `FlightRadio.cs`.
 
 The website build publishes the committed WAVs. The API key is used by the authoring command.

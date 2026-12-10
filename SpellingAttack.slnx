@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/SpellingAttack.Core/SpellingAttack.Core.csproj" />
+  <Project Path="src/SpellingAttack/SpellingAttack.csproj" />
+  <Project Path="tests/SpellingAttack.Tests/SpellingAttack.Tests.csproj" />
+  <Project Path="tests/SpellingAttack.BrowserTests/SpellingAttack.BrowserTests.csproj" />
+</Solution>

@@ -1,8 +1,6 @@
 #:property PublishAot=false
 
 using System.Buffers.Binary;
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -44,7 +42,7 @@ static class VoiceGenerator
         try
         {
             var root = Path.GetFullPath("..", Path.GetDirectoryName(sourcePath)!);
-            var output = Path.Combine(root, "public", "voice");
+            var output = Path.Combine(root, "src", "SpellingAttack", "wwwroot", "voice");
             var manifest = await ReadWordsAsync(root);
             var unknown = requested.Except(manifest).Order(StringComparer.Ordinal).ToArray();
             if (unknown.Length > 0)
@@ -97,7 +95,7 @@ static class VoiceGenerator
             return 0;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
-            or Win32Exception or HttpRequestException or OperationCanceledException or JsonException or FormatException)
+            or HttpRequestException or OperationCanceledException or JsonException or FormatException)
         {
             return Fail(error.Message);
         }
@@ -111,26 +109,7 @@ static class VoiceGenerator
 
     private static async Task<string[]> ReadWordsAsync(string root)
     {
-        var node = new ProcessStartInfo("node")
-        {
-            WorkingDirectory = root,
-            RedirectStandardOutput = true,
-            ArgumentList =
-            {
-                "--experimental-strip-types",
-                "--input-type=module",
-                "-e",
-                "import { WORDS } from './src/game.ts'; console.log(JSON.stringify(WORDS));",
-            },
-        };
-        using var process = Process.Start(node) ?? throw new IOException("Could not start Node.js.");
-        var output = await process.StandardOutput.ReadToEndAsync();
-        await process.WaitForExitAsync();
-        if (process.ExitCode != 0)
-            throw new IOException("Could not read WORDS from src/game.ts.");
-
-        using var manifest = JsonDocument.Parse(output);
-        var words = manifest.RootElement.EnumerateArray().Select(word => word.GetString() ?? "").ToArray();
+        var words = await File.ReadAllLinesAsync(Path.Combine(root, "src", "SpellingAttack.Core", "words.txt"));
         if (words.Any(word => word.Length == 0 || word.Any(letter => letter is < 'a' or > 'z')))
             throw new InvalidDataException("Mission words must use lowercase English letters.");
         return words;

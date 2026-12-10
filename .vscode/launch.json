@@ -1,0 +1,26 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Blazor WebAssembly",
+            "type": "blazorwasm",
+            "request": "launch",
+            "cwd": "${workspaceFolder}/src/SpellingAttack",
+            "projectPath": "${workspaceFolder}/src/SpellingAttack/SpellingAttack.csproj",
+            "webRoot": "${workspaceFolder}/src/SpellingAttack/wwwroot",
+            "dotNetConfig": {
+                "args": ["run", "--no-build"]
+            },
+            "presentation": {
+                "hidden": true
+            }
+        }
+    ],
+    "compounds": [
+        {
+            "name": "Debug Spelling Attack",
+            "preLaunchTask": "build Spelling Attack",
+            "configurations": ["Blazor WebAssembly"]
+        }
+    ]
+}

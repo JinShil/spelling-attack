@@ -1,0 +1,5 @@
+Orbital Intercept artwork
+
+orbit.webp is an original space backdrop generated with ImageGen for this game. The brief called for a deep navy star field, a rocky crescent planet at the upper right, a warm sunlit rim and a faint violet dust cloud.
+
+The Kestrel interceptor, raiders and asteroids are original polygon models defined in src/SpellingAttack/Graphics/Models.cs. Their lighting, flight paths, engine trails, targeting marks and laser effects are rendered live. interceptor.svg is the game's flight insignia.
