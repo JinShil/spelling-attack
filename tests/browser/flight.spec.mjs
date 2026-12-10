@@ -53,6 +53,7 @@ async function observeRealRecordings(page) {
   });
 }
 const wordHeard = page=>page.evaluate(()=>new URL(window.testVoice.calls.at(-1),location.href).pathname.match(/\/voice\/([a-z]+)\.wav$/)[1]);
+const shipRow = (page,index)=>page.locator('#ship-words > .ship-word').nth(index);
 const speakingShip = page=>page.locator('.ship-word.speaking');
 const targeting = page=>expect(page.locator('#signal-label')).toHaveText('TARGET LOCKED');
 const selecting = page=>expect(page.locator('#signal-label')).toHaveText('SELECT A SHIP');
@@ -60,24 +61,27 @@ const launch = page=>page.getByRole('button',{name:'Launch mission'}).click();
 const expectSlots = (row, word, typed='') => expect(row.locator(':scope > span')).toHaveText(
   Array.from(word, (_,i)=>typed[i] ?? '')
 );
-async function pressStarter(page, index=0) {
+async function expectSpeaker(page, index, word) {
+  const row=shipRow(page,index);
+  await expect(row).toHaveClass(/\bspeaking\b/);
+  expect(await wordHeard(page)).toBe(word);
+  await expectSlots(row,word);
+}
+async function pressStarter(page, word) {
   await selecting(page);
-  const hint=page.locator('.ship-word.waiting > span:first-child').nth(index);
-  await expect(hint).toHaveText(/^[A-Z]$/);
-  await page.locator('#answer').press((await hint.textContent()).toLowerCase());
+  await page.locator('#answer').press(word[0]);
   await targeting(page);
 }
 async function targetSpeaker(page) {
   await selecting(page);
   await expect(speakingShip(page)).toHaveCount(1);
   const word=await wordHeard(page);
-  await page.locator('#answer').press(word[0]);
-  await targeting(page);
+  await pressStarter(page,word);
   await expectSlots(page.locator('.ship-word.locked'),word,word[0]);
   return word;
 }
 
-test('arriving ships speak in turn before the player selects and clears a target',async({page},info)=>{
+test('starting ships speak in turn with their letters hidden until the player types',async({page},info)=>{
   await controlledVoice(page);
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto('./'); await page.evaluate(()=>document.fonts.ready);
@@ -95,30 +99,29 @@ test('arriving ships speak in turn before the player selects and clears a target
   const slots=page.locator('#slots'), ship=page.locator('.ship-word.locked');
   const flight=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)).flight,key);
   const words=flight.ships.map(({id})=>WORDS[id]);
-  const initials=words.map(word=>word[0].toUpperCase());
-  expect(new Set(initials).size).toBe(words.length);
-  await expect(page.locator('.ship-word.waiting > span:first-child')).toHaveText(initials);
+  await expect(page.locator('.ship-word.waiting')).toHaveCount(words.length);
+  await expect(page.locator('.ship-word > span:not(:empty)')).toHaveCount(0);
   await expect(ship).toHaveCount(0);
-  await expect(answer).toHaveAccessibleDescription('Incoming ship letters '+initials.join(', '));
+  await expect(answer).toHaveAccessibleDescription('Listen for the incoming words.');
   for (const [i,spoken] of words.entries()) {
-    await expect(speakingShip(page)).toHaveText(initials[i]);
-    expect(await wordHeard(page)).toBe(spoken);
+    await expectSpeaker(page,i,spoken);
     await expect(ship).toHaveCount(0);
     await expect(answer).toHaveValue('');
-    if (i<words.length-1) await page.evaluate(()=>window.testVoice.finish());
+    if (i===0) await page.screenshot({path:info.outputPath('listening.png'),scale:'css'});
+    await page.evaluate(()=>window.testVoice.finish());
   }
-  const word=words[0];
-  await pressStarter(page);
-  await expectSlots(slots,word,word[0]); await expectSlots(ship,word,word[0]);
-  await expect(speakingShip(page)).toHaveText(initials.at(-1));
+  await expect(speakingShip(page)).toHaveCount(0);
   expect(await page.evaluate(()=>window.testVoice.calls.length)).toBe(words.length);
+  const word=words[0];
+  await pressStarter(page,word);
+  await expectSlots(slots,word,word[0]); await expectSlots(ship,word,word[0]);
   await expect(answer).toHaveAccessibleDescription(word.length+' letters');
   expect(await slots.locator('span').first().evaluate(cell=>{
     const bounds=cell.getBoundingClientRect();
     return document.elementFromPoint(bounds.x+bounds.width/2,bounds.y+bounds.height/2)?.id;
   })).toBe('answer');
   expect(await page.locator('body').innerText()).not.toMatch(new RegExp('\\b'+word+'\\b','i'));
-  await expect(page.locator('.ship-word.waiting > span:not(:first-child):not(:empty)')).toHaveCount(0);
+  await expect(page.locator('.ship-word.waiting > span:not(:empty)')).toHaveCount(0);
   await page.screenshot({path:info.outputPath('intercept.png'),scale:'css'});
   await answer.press('z'); await expect(page.locator('#feedback')).toHaveText('Try that letter again.');
   await expect(answer).toHaveValue(word[0]); await expect(page.locator('#shields .charged')).toHaveCount(3);
@@ -131,9 +134,9 @@ test('arriving ships speak in turn before the player selects and clears a target
   ]);
   await expect(page.locator('#clears')).toHaveText('1 / 20 cleared');
   await selecting(page); await expect(answer).toHaveValue('');
-  await expect(speakingShip(page)).toHaveText(initials.at(-1));
+  await expect(page.locator('.ship-word.waiting > span:not(:empty)')).toHaveCount(0);
   const next=words[1];
-  await pressStarter(page);
+  await pressStarter(page,next);
   await expectSlots(slots,next,next[0]); await expectSlots(ship,next,next[0]);
   expect(await page.evaluate(()=>window.testVoice.maximum)).toBe(1);
   expect(errors).toEqual([]);
@@ -145,18 +148,18 @@ test('Tab cycles spoken cues and Enter locks the highlighted ship without firing
   const words=flight.ships.map(({id})=>WORDS[id]);
   const [first,second]=words;
   const answer=page.locator('#answer'), slots=page.locator('#slots'), locked=page.locator('.ship-word.locked');
-  await expect(speakingShip(page)).toHaveText(first[0].toUpperCase());
+  await expectSpeaker(page,0,first);
 
-  for (const word of [...words.slice(1),first]) {
+  for (let step=1;step<=words.length;step++) {
+    const index=step%words.length;
     await page.keyboard.press('Tab');
     await expect(answer).toBeFocused();
-    await expect(speakingShip(page)).toHaveText(word[0].toUpperCase());
+    await expectSpeaker(page,index,words[index]);
     await expect(locked).toHaveCount(0);
-    expect(await wordHeard(page)).toBe(word);
   }
 
   await page.keyboard.press('Enter'); await targeting(page);
-  await expectSlots(locked,first,first[0].toUpperCase());
+  await expectSlots(locked,first);
   await expectSlots(slots,first);
   await expect(answer).toHaveValue('');
   await answer.press(first[0]); await page.keyboard.press('Enter');
@@ -164,19 +167,20 @@ test('Tab cycles spoken cues and Enter locks the highlighted ship without firing
   await expect(answer).toHaveValue(first[0]);
 
   await page.keyboard.press('Tab');
-  await expect(speakingShip(page)).toHaveText(second[0].toUpperCase());
+  await expectSpeaker(page,1,second);
   await expectSlots(locked,first,first[0]);
   await page.evaluate(()=>window.testVoice.finish());
   await expect(speakingShip(page)).toHaveCount(0);
-  const cued=page.locator('.ship-word.waiting.cued');
-  await expect(cued).toHaveText(second[0].toUpperCase());
+  const cued=shipRow(page,1);
+  await expect(cued).toHaveClass(/\bcued\b/);
   await page.waitForTimeout(450);
-  await expect(cued).toHaveText(second[0].toUpperCase());
+  await expect(cued).toHaveClass(/\bcued\b/);
+  await expectSlots(cued,second);
   expect(await page.evaluate(()=>window.testVoice.active)).toBe(0);
   await page.screenshot({path:info.outputPath('keyboard-cue.png'),scale:'css'});
 
   await page.keyboard.press('Enter');
-  await expectSlots(locked,second,second[0].toUpperCase());
+  await expectSlots(locked,second);
   await expectSlots(slots,second);
   await expect(answer).toHaveValue('');
   await expect(page.locator('#score')).toHaveText('0');
@@ -191,10 +195,10 @@ test('a queued replay waits for the speaker, freezes approach, and resumes safel
   const first=WORDS[flight.ships[0].id],word=WORDS[flight.ships[1].id];
   const answer=page.locator('#answer'),lockedSpeaker=page.locator('.ship-word.locked.speaking');
   const replay=page.getByRole('button',{name:'Hear word again'});
-  await expect(speakingShip(page)).toHaveText(first[0].toUpperCase());
-  await pressStarter(page,1); await expect(replay).toBeEnabled();
+  await expectSpeaker(page,0,first);
+  await pressStarter(page,word); await expect(replay).toBeEnabled();
   await answer.press('Space'); await expect(replay).toBeDisabled();
-  await expect(speakingShip(page)).toHaveText(first[0].toUpperCase());
+  await expectSpeaker(page,0,first);
   const approaching=await page.locator('#range-fill').getAttribute('style');
   await expect.poll(()=>page.locator('#range-fill').getAttribute('style')).not.toBe(approaching);
   await page.evaluate(()=>window.testVoice.finish());
@@ -225,7 +229,7 @@ test('a flight resumes its assigned word and letters in a keyboard-sized viewpor
   await page.goto('./'); await launch(page);
   const flight=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)).flight,key);
   const word=WORDS[flight.ships[1].id];
-  await pressStarter(page,1);
+  await pressStarter(page,word);
   await page.getByRole('button',{name:'Pause flight'}).click();
   await page.getByRole('button',{name:'Return to hangar'}).click(); await page.reload();
   await page.getByRole('button',{name:'Resume mission'}).click(); await targeting(page);
@@ -313,10 +317,10 @@ test('a failed word recording pauses the flight and retry plays that same file f
     const failedClip=attempts[0];
     available=true;
     await page.getByRole('button',{name:'Retry audio'}).click();
-    await expect(speakingShip(page)).toHaveText(word[0].toUpperCase());
+    await expectSpeaker(page,0,word);
     expect(attempts.filter(clip=>clip===failedClip).length).toBeGreaterThanOrEqual(2);
     expect(await page.evaluate(()=>new Set(window.testVoice.calls.slice(0,2)).size)).toBe(1);
-    await pressStarter(page);
+    await pressStarter(page,word);
     const lockedSpeaker=page.locator('.ship-word.locked.speaking');
     await expect(lockedSpeaker).toHaveCount(0);
     await page.getByRole('button',{name:'Hear word again'}).click();

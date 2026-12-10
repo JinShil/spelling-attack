@@ -133,10 +133,9 @@ h1 em { font: inherit; color: var(--orange) }
 .ship-word.locked,.ship-word.cleared { z-index: 1 }
 .ship-word.waiting { --cell-w: 18px; --cell-h: 21px; --cell-font: 15px }
 .ship-word.waiting > span { border-width: 1px; border-radius: 2px; background: #0a1824e6; border-color: #a2b3bf }
-.ship-word.waiting > span:first-child,.ship-word.hint > span:first-child { background: #3a291d; border-color: #ffae81; color: #fff4d9 }
 .ship-word.speaking,.ship-word.cued { z-index: 2 }
-.ship-word.cued > span:first-child { border-color: #ffdc9b; box-shadow: 0 0 9px #ffbe7170 }
-.ship-word.speaking > span:first-child { color: #24160d; background: #ffdc9b; border-color: #fff0c0; box-shadow: 0 0 12px #ffbe7180 }
+.ship-word.cued > span { border-color: #ffdc9b }
+.ship-word.speaking > span { border-color: #fff0c0; box-shadow: 0 0 8px #ffbe7180 }
 .ship-word.cleared > span { border-color: #ffc28f; color: #fff4d9; background: #3a291d }
 .replay { padding: 10px 12px; border: 1px solid var(--edge); border-radius: 6px; color: #dcecf3; background: #152636; font-size: 13px }
 .replay:disabled { opacity: .47 }

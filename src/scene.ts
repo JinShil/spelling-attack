@@ -209,9 +209,8 @@ export class SpaceScene {
       if (speaking) this.glow(this.sky,p,rr*1.9,'rgba(255,205,119,.65)');
       else this.glow(this.sky,p,rr*1.45,'rgba(255,78,36,.18)');
       const word=WORDS[id];
-      const prefix=active ? flight.prefix : '';
-      this.placeWord(i, p, this.bracketRadius(size,at[2]), word.length, prefix || word[0].toUpperCase(),
-        active ? 'locked' : 'waiting', marker, active && !prefix);
+      this.placeWord(i, p, this.bracketRadius(size,at[2]), word.length, active ? flight.prefix : '',
+        active ? 'locked' : 'waiting', marker);
     }
     const aim=this.focus ? project(l,this.focus.at).x/l.w-.5 : 0;
     const z=5.1, desired=Math.min(l.w*(mobile ? .34 : .23),l.h*.29);
@@ -286,13 +285,13 @@ export class SpaceScene {
     return clamp(l.f*size*1.55/depth+7, 24, Math.min(l.w*.26,l.h*.22));
   }
   private placeWord(index: number, p: Point, radius: number, length: number, typed: string,
-    state: 'waiting' | 'locked' | 'cleared', marker?: 'speaking' | 'cued', hint = false) {
+    state: 'waiting' | 'locked' | 'cleared', marker?: 'speaking' | 'cued') {
     let row = this.wordLayer.children.item(index) as HTMLElement | null;
     if (!row) {
       row = document.createElement('div');
       this.wordLayer.append(row);
     }
-    const classes = 'ship-word slots ' + state + (marker ? ' ' + marker : '') + (hint ? ' hint' : '');
+    const classes = 'ship-word slots ' + state + (marker ? ' ' + marker : '');
     if (row.className !== classes) row.className = classes;
     showLetterSlots(row, length, typed);
     const x = Math.round(p.x), y = Math.round(p.y + radius*.74 + 3);

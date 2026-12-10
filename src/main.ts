@@ -78,7 +78,7 @@ const cueGap = 350;
 let nextCueAt = 0, endDelay = 0, lastFrame = performance.now(), toastUntil = 0;
 let oldFocus: HTMLElement | null = null;
 let composing = false;
-const selectHint = 'Type a first letter or press Enter.';
+const selectHint = 'Type the word’s first letter or press Enter.';
 const spellHint = 'Spell the target’s word.';
 
 function store() { savePilot(pilot); }
@@ -164,9 +164,8 @@ function range() {
   if (seconds.textContent!==label) seconds.textContent=label;
 }
 
-function showSelection(currentFlight: Flight) {
-  const initials=currentFlight.ships.map(ship=>WORDS[ship.id][0].toUpperCase()).join(', ');
-  showAnswer(1,'','Incoming ship letters '+initials);
+function showSelection() {
+  showAnswer(1,'','Listen for the incoming words.');
   status('SELECT A SHIP',selectHint);
 }
 
@@ -236,7 +235,7 @@ function startFlight(currentFlight: Flight) {
   nextCueAt=0; toastUntil=0; clearSpeech();
   scene.reset(); get('console').classList.remove('miss');
   setView(true); lastFrame=performance.now();
-  if (currentFlight.locked===null) showSelection(currentFlight);
+  if (currentFlight.locked===null) showSelection();
   else {
     showAnswer(WORDS[currentFlight.locked].length,currentFlight.prefix);
     status('TARGET LOCKED',spellHint);
@@ -270,7 +269,7 @@ function endApproach(label: string, message: string) {
 function afterTarget(currentFlight: Flight, previousWave: number) {
   if (isFlying(currentFlight)) {
     dropDepartedCues(currentFlight);
-    showSelection(currentFlight);
+    showSelection();
     toast('Target cleared!');
     if (!practice && wave(currentFlight)>previousWave) {
       announce('Wave '+pad(wave(currentFlight))); audio.play('wave');
@@ -291,7 +290,7 @@ function acceptText(value: string, deleting: boolean) {
     if (shot.kind==='ignored') continue;
     if (shot.kind==='miss') {
       audio.play('wrong');
-      toast(flight.locked===null?'Choose a letter shown on a ship.':'Try that letter again.');
+      toast(flight.locked===null?'Try the first letter of a word you heard.':'Try that letter again.');
       const consoleBox=get('console'); consoleBox.classList.remove('miss'); void consoleBox.offsetWidth; consoleBox.classList.add('miss');
       telemetry(); break;
     }
@@ -358,7 +357,7 @@ function dialogHTML(name: Dialog) {
   const close=`<button class="dialog-close square" data-action="close" type="button" aria-label="Close">${icon('close')}</button>`;
   const head=(title: string,glyph: string)=>`<div class="dialog-mark">${icon(glyph)}</div><h2 id="dialog-title">${title}</h2>`;
   if (name==='help') return close+head('How to play','cross')+`<ol class="steps">
-    <li>${icon('sound')}<div><b>Listen for the highlighted ship.</b><p>Press Tab to hear the next ship and Enter to lock onto it. You can also target a ship by typing its first letter.</p></div></li>
+    <li>${icon('sound')}<div><b>Listen for the highlighted ship.</b><p>Ships say their words one at a time. Type the first letter you hear or press Enter to lock onto the highlighted ship. Tab plays the next word.</p></div></li>
     <li>${icon('keyboard')}<div><b>Type to fire.</b><p>Each correct letter fires a laser. The final letter destroys the ship. Press Space or Replay to hear the target’s word again.</p></div></li>
     <li>${icon('shield')}<div><b>Protect your shields.</b><p>Clear all 20 words before three ships reach you. A missed ship returns for another pass.</p></div></li></ol>`+action('close','Got it','arrow','launch');
   if (name==='settings') return close+head('Settings','settings')+
@@ -493,7 +492,7 @@ function frame(now: number) {
         audio.play('impact');
         if (isFlying(flight)) {
           dropDepartedCues(flight);
-          if (flight.locked===null) showSelection(flight);
+          if (flight.locked===null) showSelection();
           toast('Shield hit. The word will return.');
         } else endApproach('SHIELDS DOWN','Shields depleted.');
         telemetry(); checkpoint(flight);
