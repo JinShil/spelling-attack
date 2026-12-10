@@ -1,7 +1,7 @@
 import './style.css';
 import { GameAudio } from './audio';
-import { WORDS, PACES, WAVE_COUNT, MAX_SHIELDS, breach, cleared, fireLetter, isFlying,
-  newFlight, target, timeLimit, wave, type Flight, type Pace } from './game';
+import { WORDS, PACES, WAVE_COUNT, MAX_SHIELDS, advance, cleared, createFlight, fireLetter, isFlying,
+  newFlight, timeLimit, wave, type Flight, type Pace } from './game';
 import { loadPilot, savePilot } from './save';
 import { SpaceScene } from './scene';
 import { action, icon, showLetterSlots } from './ui';
@@ -27,7 +27,7 @@ app.innerHTML = `
     <div class="brief">
       <div class="kicker"><i></i> 3D SPELLING ARCADE</div>
       <h1>ORBITAL<br><em>INTERCEPT</em></h1>
-      <p class="intro">Listen to the incoming ship. Type what you hear to fire your lasers and clear the sector.</p>
+      <p class="intro">Type a ship’s first letter to target it. Listen to its word and spell it to clear the sector.</p>
       <div class="start-actions">${action('launch','Launch mission','play','launch')}${action('help','How to play','help','text-button')}</div>
       <fieldset class="pace"><legend>FLIGHT SPEED</legend><div class="pace-options">${PACES.map(p=>`<button type="button" data-pace="${p}" aria-label="${cap(p)}, ${paceNames[p]} speed" aria-pressed="false">${cap(p)}</button>`).join('')}</div></fieldset>
     </div>
@@ -40,7 +40,7 @@ app.innerHTML = `
     <div id="announcement" aria-live="polite" class="announcement"></div>
     <div id="combo" class="combo" hidden></div>
     <div class="flight-bottom">
-      <div class="range-line"><span id="range-label">APPROACH</span><span class="range-track"><i id="range-fill"></i></span><b id="seconds"></b></div>
+      <div class="range-line"><span id="range-label">NEXT IMPACT</span><span class="range-track"><i id="range-fill"></i></span><b id="seconds"></b></div>
       <div class="console" id="console"><div class="signal-icon">${icon('sound')}</div>
         <div class="entry"><label for="answer" id="signal-label">INCOMING SIGNAL</label>
           <div class="spelling-input"><div id="slots" aria-hidden="true" class="slots"></div>
@@ -60,16 +60,18 @@ const replayButton = app.querySelector<HTMLButtonElement>('[data-action="replay"
 const pauseButton = app.querySelector<HTMLButtonElement>('[data-action="pause"]')!;
 const setupButton = app.querySelector<HTMLButtonElement>('[data-action="settings"]')!;
 const scene = new SpaceScene(get('dust'),get('ships'),get('fx'),get('ship-words'));
-type Phase = 'loading' | 'speaking' | 'ready' | 'gap';
+type Phase = 'loading' | 'speaking' | 'ready' | 'ending';
 type Dialog = 'settings' | 'help' | 'pause' | 'audio' | 'results';
 let flight: Flight | null = null;
 let result: Flight | null = null;
 let practice = false, practiceSize = 0;
 let modal: Dialog | null = null;
-let phase: Phase = 'gap';
-let speechSerial = 0, gap = 0, lastFrame = performance.now(), toastUntil = 0;
+let phase: Phase = 'ready';
+let speechSerial = 0, endDelay = 0, lastFrame = performance.now(), toastUntil = 0;
 let oldFocus: HTMLElement | null = null;
 let composing = false;
+const selectHint = 'Type a ship’s first letter.';
+const spellHint = 'Spell the word you heard.';
 
 function store() { savePilot(pilot); }
 function hangarStats() {
@@ -95,8 +97,9 @@ function inputFocus() {
 function readyAudio() { void audio.unlock().catch(() => {}); }
 function clearSpeech() { speechSerial++; audio.cancel(); }
 
-function showAnswer(length: number, typed: string) {
-  if (answerSlots.childElementCount !== length) get('letter-count').textContent = length + ' letters';
+function showAnswer(length: number, typed: string, description = length + ' letters') {
+  const letterCount = get('letter-count');
+  if (letterCount.textContent !== description) letterCount.textContent = description;
   showLetterSlots(answerSlots, length, typed);
   if (input.value !== typed) input.value = typed;
 }
@@ -104,7 +107,11 @@ function status(label: string, feedback: string) {
   get('signal-label').textContent=label;
   get('feedback').textContent=feedback;
   get('console').classList.toggle('speaking',phase==='speaking');
-  replayButton.disabled=phase!=='ready';
+  replayButton.disabled=phase!=='ready' || flight?.locked==null;
+}
+function toast(message: string) {
+  get('feedback').textContent=message;
+  toastUntil=performance.now()+1200;
 }
 function announce(text: string) {
   const msg=get('announcement'); msg.textContent=text; msg.classList.remove('show');
@@ -120,33 +127,49 @@ function telemetry() {
   shields.innerHTML=Array.from({length:MAX_SHIELDS},(_,i)=>'<i class="'+(i<flight!.shields?'charged':'empty')+'">'+icon('shield')+'</i>').join('');
   get('clears').textContent=n+' / '+total+' cleared';
   get('progress-fill').style.width=(100*n/total)+'%';
-  get('range-label').textContent=practice?'PRACTICE':'APPROACH';
+  get('range-label').textContent=practice?'PRACTICE':'NEXT IMPACT';
   const combo=get('combo'); combo.hidden=flight.chain<2; combo.textContent=flight.chain+'× clean streak';
   range();
 }
 function range() {
   if (!flight) return;
-  const percent=flight.remaining/timeLimit(flight);
-  get('range-fill').style.transform='scaleX('+Math.min(1,percent)+')';
-  get('range-fill').classList.toggle('danger',!practice && percent<.25);
-  const seconds=get('seconds'), label=practice?'Untimed':Math.ceil(flight.remaining)+'s';
+  let untilImpact=Infinity, fraction=0;
+  for (const ship of flight.ships) {
+    const remaining=(1-ship.progress)*timeLimit(flight,ship);
+    if (remaining < untilImpact) {
+      untilImpact=remaining;
+      fraction=1-ship.progress;
+    }
+  }
+  get('range-fill').style.transform='scaleX('+fraction+')';
+  get('range-fill').classList.toggle('danger',!practice && fraction<.25);
+  const seconds=get('seconds'), label=practice?'Untimed':Math.ceil(Number.isFinite(untilImpact)?untilImpact:0)+'s';
   if (seconds.textContent!==label) seconds.textContent=label;
+}
+
+function showSelection(currentFlight: Flight) {
+  const initials=currentFlight.ships.map(ship=>WORDS[ship.id][0].toUpperCase()).join(', ');
+  showAnswer(1,'','Incoming ship letters '+initials);
+  phase='ready';
+  status('SELECT A SHIP',selectHint);
 }
 
 function speak() {
   if (!flight || modal || !isFlying(flight)) return;
-  const id=flight.pending[0], serial=++speechSerial;
+  const id=flight.locked;
+  if (id===null) { showSelection(flight); return; }
+  const serial=++speechSerial;
   showAnswer(WORDS[id].length, flight.prefix);
   phase='loading'; toastUntil=0;
-  status('TUNING IN','Acquiring the next transmission…');
-  const current=()=>serial===speechSerial && !modal && flight?.pending[0]===id;
+  status('TUNING IN','Acquiring the ship’s transmission…');
+  const current=()=>serial===speechSerial && !modal && flight?.locked===id;
   void audio.playWord(WORDS[id],()=>{
     if (!current()) return;
     phase='speaking'; status('TRANSMITTING','Listen to the highlighted ship.');
   }).then(heard=>{
     if (!current() || !heard) return;
     phase='ready'; lastFrame=performance.now();
-    status('SIGNAL LOCKED','Type the word you heard.');
+    status('SIGNAL LOCKED',spellHint);
   }).catch(()=>{
     if (current()) openDialog('audio');
   });
@@ -176,39 +199,61 @@ function finish() {
   }
   flight=null; input.blur(); setView(false); openDialog('results');
 }
-function afterTarget(previousWave: number, message: string) {
-  clearSpeech(); phase='gap'; gap=.36; toastUntil=0; telemetry();
-  status('SIGNAL CLEAR',message);
-  if (!practice && flight) {
-    if (!isFlying(flight)) { pilot.best=Math.max(pilot.best,flight.score); pilot.flight=null; }
-    store();
+function checkpoint(currentFlight: Flight) {
+  if (practice) return;
+  if (!isFlying(currentFlight)) {
+    pilot.best=Math.max(pilot.best,currentFlight.score);
+    pilot.flight=null;
   }
-  if (flight && isFlying(flight) && !practice && wave(flight)>previousWave) {
-    announce('Wave '+pad(wave(flight))); audio.play('wave');
-  } else if (!flight?.pending.length) announce(practice?'Drill complete':'Sector clear');
+  store();
 }
-function acceptText(value: string, deleting: boolean) {
-  if (!flight || modal || !['speaking','ready'].includes(phase) || deleting) { input.value=answerSlots.textContent ?? ''; return; }
-  const word=target(flight);
-  const prefix=flight.prefix, additions=value.startsWith(prefix)?value.slice(prefix.length):value;
-  for (const letter of additions.toLowerCase()) {
-    const previousWave=wave(flight), index=flight.prefix.length, scoreBefore=flight.score;
-    const outcome=fireLetter(flight,letter);
-    if (outcome==='ignored') continue;
-    if (outcome==='miss') {
-      audio.play('wrong'); get('feedback').textContent='Try that letter again.';
-      const consoleBox=get('console'); consoleBox.classList.remove('miss'); void consoleBox.offsetWidth; consoleBox.classList.add('miss');
-      toastUntil=performance.now()+1200; telemetry(); break;
+function endApproach(label: string, message: string) {
+  clearSpeech(); phase='ending'; endDelay=.36; toastUntil=0;
+  status(label,message);
+}
+function afterTarget(currentFlight: Flight, previousWave: number) {
+  if (isFlying(currentFlight)) {
+    clearSpeech();
+    showSelection(currentFlight);
+    toast('Target cleared!');
+    if (!practice && wave(currentFlight)>previousWave) {
+      announce('Wave '+pad(wave(currentFlight))); audio.play('wave');
     }
-    scene.shoot(); audio.play('shot',index);
-    if (outcome==='destroyed') {
-      showAnswer(word.length,word);
-      scene.destroy(flight.score-scoreBefore,word); audio.play('explode',flight.chain); afterTarget(previousWave,'Target cleared!'); return;
-    }
-    toastUntil=0; get('feedback').textContent='Direct hit!';
+  } else {
+    endApproach('SIGNAL CLEAR','Target cleared!');
+    announce(practice?'Drill complete':'Sector clear');
   }
-  showAnswer(word.length,flight.prefix);
-  if (!practice) store();
+  telemetry(); checkpoint(currentFlight);
+}
+
+function acceptText(value: string, deleting: boolean) {
+  if (!flight || modal || phase==='ending' || deleting) { input.value=answerSlots.textContent ?? ''; return; }
+  const prefix=flight.prefix, additions=value.startsWith(prefix)?value.slice(prefix.length):value;
+  for (const letter of additions) {
+    const previousWave=wave(flight), index=flight.prefix.length, scoreBefore=flight.score;
+    const shot=fireLetter(flight,letter);
+    if (shot.kind==='ignored') continue;
+    if (shot.kind==='miss') {
+      audio.play('wrong');
+      toast(flight.locked===null?'Choose a letter shown on a ship.':'Try that letter again.');
+      const consoleBox=get('console'); consoleBox.classList.remove('miss'); void consoleBox.offsetWidth; consoleBox.classList.add('miss');
+      telemetry(); break;
+    }
+    scene.shoot(shot.id); audio.play('shot',index);
+    if (shot.kind==='destroyed') {
+      const word=WORDS[shot.id];
+      showAnswer(word.length,word);
+      scene.destroy(shot.id,flight.score-scoreBefore); audio.play('explode',flight.chain);
+      afterTarget(flight,previousWave); return;
+    }
+    if (index===0) speak();
+    else {
+      toastUntil=0; get('feedback').textContent='Direct hit!';
+    }
+  }
+  if (flight.locked===null) input.value='';
+  else showAnswer(WORDS[flight.locked].length,flight.prefix);
+  checkpoint(flight);
 }
 input.addEventListener('compositionstart',()=>{ composing=true; });
 input.addEventListener('compositionend',()=>{ composing=false; acceptText(input.value,false); });
@@ -216,13 +261,13 @@ input.addEventListener('input',event=>{
   const e=event as InputEvent;
   if (!composing && !e.isComposing) acceptText(input.value,(e.inputType??'').startsWith('delete'));
 });
-function replay() { if (flight && !modal && phase==='ready') { readyAudio(); inputFocus(); speak(); } }
+function replay() { if (flight && flight.locked!==null && !modal && phase==='ready') { readyAudio(); inputFocus(); speak(); } }
 
 function dialogHTML(name: Dialog) {
   const close=`<button class="dialog-close square" data-action="close" type="button" aria-label="Close">${icon('close')}</button>`;
   const head=(title: string,glyph: string)=>`<div class="dialog-mark">${icon(glyph)}</div><h2 id="dialog-title">${title}</h2>`;
   if (name==='help') return close+head('How to play','cross')+`<ol class="steps">
-    <li>${icon('sound')}<div><b>Listen for the target.</b><p>The bracketed ship says its word in an AI-generated voice. One ship transmits at a time.</p></div></li>
+    <li>${icon('sound')}<div><b>Choose a ship.</b><p>Type the first letter shown under any approaching ship. The selected ship says its word. Press Space or Replay to hear it again.</p></div></li>
     <li>${icon('keyboard')}<div><b>Type to fire.</b><p>Each correct letter fires a laser. The final letter destroys the ship. Your correct letters stay locked in.</p></div></li>
     <li>${icon('shield')}<div><b>Protect your shields.</b><p>Clear all 20 words before three ships reach you. A missed ship returns for another pass.</p></div></li></ol>`+action('close','Got it','arrow','launch');
   if (name==='settings') return close+head('Settings','settings')+
@@ -254,7 +299,7 @@ function dismiss(restore=true) {
 function resume() {
   if (!flight) return;
   readyAudio(); dismiss(false); lastFrame=performance.now(); inputFocus();
-  if (phase!=='gap') speak();
+  if (phase!=='ending') speak();
 }
 function closeOverlay() {
   if (modal==='pause') resume();
@@ -273,10 +318,7 @@ app.addEventListener('click',e=>{
   const speed=node.dataset.pace as Pace;
   if (PACES.includes(speed) && !flight) {
     pilot.pace=speed;
-    if (pilot.flight) {
-      const fraction=pilot.flight.remaining/timeLimit(pilot.flight);
-      pilot.flight.pace=speed; pilot.flight.remaining=fraction*timeLimit(pilot.flight);
-    }
+    if (pilot.flight) pilot.flight.pace=speed;
     store(); hangarStats(); return;
   }
   switch(node.dataset.action) {
@@ -291,8 +333,8 @@ app.addEventListener('click',e=>{
     case 'replay': replay(); break;
     case 'practice':
       if (result?.mistakes.length) {
-        readyAudio(); practice=true; flight=newFlight('cadet');
-        flight.pending=[...result.mistakes]; practiceSize=flight.pending.length; flight.remaining=timeLimit(flight);
+        readyAudio(); practice=true; flight=createFlight('cadet',result.mistakes);
+        practiceSize=flight.pending.length;
         startFlight();
       }
       break;
@@ -339,24 +381,27 @@ window.addEventListener('resize',viewport);
 function frame(now: number) {
   const dt=Math.min(.3,Math.max(0,(now-lastFrame)/1000)); lastFrame=now;
   if (flight && !modal && !document.hidden) {
-    if (phase==='gap') {
-      gap-=dt;
-      if (gap<=0) { if (!isFlying(flight)) finish(); else speak(); }
+    if (phase==='ending') {
+      endDelay-=dt;
+      if (endDelay<=0) finish();
     } else if (phase==='ready' && !practice) {
-      flight.remaining=Math.max(0,flight.remaining-dt); range();
-      if (!flight.remaining) {
-        const prior=wave(flight);
-        scene.hitShield(); audio.play('impact'); breach(flight);
-        showAnswer(target(flight).length,'');
-        afterTarget(prior,flight.shields?'Shield hit. The word will return.':'Shields depleted.');
-      }
+      const impacts=advance(flight,dt);
+      if (impacts.length) {
+        for (const id of impacts) scene.hitShield(id);
+        audio.play('impact');
+        if (isFlying(flight)) {
+          if (flight.locked===null) showSelection(flight);
+          toast('Shield hit. The word will return.');
+        } else endApproach('SHIELDS DOWN','Shields depleted.');
+        telemetry(); checkpoint(flight);
+      } else range();
     }
     if (toastUntil && now>=toastUntil) {
       toastUntil=0;
-      if (phase==='ready') get('feedback').textContent='Type the word you heard.';
+      if (phase==='ready' && flight) get('feedback').textContent=flight.locked===null?selectHint:spellHint;
     }
   }
-  scene.render(now/1000,{flight,speaking:phase==='speaking',locked:phase!=='gap',paused:!!modal,reduced:pilot.settings.reducedMotion});
+  scene.render(now/1000,{flight,speaking:phase==='speaking',paused:!!modal,reduced:pilot.settings.reducedMotion});
   requestAnimationFrame(frame);
 }
 viewport(); app.classList.toggle('reduced',pilot.settings.reducedMotion); setView(false);

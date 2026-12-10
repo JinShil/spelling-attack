@@ -131,8 +131,9 @@ h1 em { font: inherit; color: var(--orange) }
 .ship-word { position: absolute; top: 0; left: 0; width: max-content; --cell-w: 21px; --cell-h: 24px; --cell-font: 17px; gap: 3px }
 .ship-word > span { border-radius: 3px; box-shadow: 0 1px 4px #02081299 }
 .ship-word.locked,.ship-word.cleared { z-index: 1 }
-.ship-word.waiting { --cell-w: 12px; --cell-h: 10px }
+.ship-word.waiting { --cell-w: 18px; --cell-h: 21px; --cell-font: 15px }
 .ship-word.waiting > span { border-width: 1px; border-radius: 2px; background: #0a1824e6; border-color: #a2b3bf }
+.ship-word.waiting > span:first-child { background: #3a291d; border-color: #ffae81; color: #fff4d9 }
 .ship-word.cleared > span { border-color: #ffc28f; color: #fff4d9; background: #3a291d }
 .replay { padding: 10px 12px; border: 1px solid var(--edge); border-radius: 6px; color: #dcecf3; background: #152636; font-size: 13px }
 .replay:disabled { opacity: .47 }
@@ -218,6 +219,7 @@ kbd { font-family: inherit; padding: 1px 3px; border: 1px solid #435363; border-
   .flight-bottom { bottom: max(5px,env(safe-area-inset-bottom)) }
   .console { padding: 8px 10px; gap: 9px }
   .spelling-input .slots { --cell-w: 29px; --cell-h: 31px; --cell-font: 22px; gap: 4px }
+  .ship-word.waiting { --cell-w: 15px; --cell-h: 18px; --cell-font: 13px; gap: 2px }
   .shortcuts { display: none }
   .flight-foot { min-height: 14px; font-size: 11px; margin-top: 2px }
   .range-line { margin-bottom: 3px }

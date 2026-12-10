@@ -1,14 +1,14 @@
 # Orbital Intercept
 
-Orbital Intercept is a browser-based 3D spelling arcade game. Launch the Kestrel, listen to the bracketed ship, and type its word. Each correct letter fires a laser. The last letter destroys the target automatically.
+Orbital Intercept is a browser-based 3D spelling arcade game. Launch the Kestrel, choose a ship by its first letter, and listen to its word. Each correct letter fires a laser. The last letter destroys the target automatically.
 
 [Play Spelling Attack on GitHub Pages](https://jinshil.github.io/spelling-attack/)
 
 ## Playing
 
 - One mission shuffles the same 20 simple English words into four waves of five. Cadet, Pilot and Ace change the approach time.
-- Several ships fly in together. One ship transmits at a time, and its approach clock starts when the spoken cue finishes. Space or the Replay button repeats the cue.
-- Each ship shows one blank space per letter. Correct letters fill the target’s spaces and the matching spaces in the typing panel. A wrong letter breaks the clean streak and keeps the letters already filled. Clean streaks increase the score bonus up to five times.
+- Several ships approach at different speeds. Each shows a different first letter. Type a ship’s letter to lock onto it and hear its word. Space or the Replay button repeats the cue.
+- Finish spelling the selected word to clear the lock and choose another ship. Correct letters fill the ship’s spaces and the matching spaces in the typing panel. A wrong letter breaks the clean streak and keeps the letters already filled. Clean streaks increase the score bonus up to five times.
 - A ship that reaches the interceptor costs one of three shields. The word returns in the same wave. Spell all 20 to clear the sector.
 - Esc or the pause button suspends the mission. The game also pauses when the tab is hidden. Flight progress, audio settings and the personal best are saved in the current browser when storage is available.
 - The end-of-flight screen offers untimed practice for words missed during that flight.
@@ -35,7 +35,7 @@ The GitHub Actions workflow builds, tests and deploys `dist/` when changes land 
 
 ## Implementation
 
-The mission uses the fixed `WORDS` array in `src/game.ts`. GitHub Pages serves one 24 kHz mono PCM WAV per word from `public/voice/`. A single audio player loads cues as needed and handles every transmission and replay. The target begins its countdown when the recording ends. Ships and asteroids are local triangle meshes, rendered through WebGL or a depth-sorted Canvas renderer when WebGL is unavailable.
+The mission uses the fixed `WORDS` array in `src/game.ts`. GitHub Pages serves one 24 kHz mono PCM WAV per word from `public/voice/`. A single audio player loads cues as needed and handles every transmission and replay. The ships pause during spoken cues and resume their individual approaches when playback finishes. Ships and asteroids are local triangle meshes, rendered through WebGL or a depth-sorted Canvas renderer when WebGL is unavailable.
 
 The Barlow font license is in `public/fonts/` and the artwork credits are in `public/art/CREDITS.txt`.
 

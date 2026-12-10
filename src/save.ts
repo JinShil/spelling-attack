@@ -1,4 +1,5 @@
-import { MAX_SHIELDS, PACES, WORDS, isFlying, target, timeLimit, type Flight, type Pace } from './game.ts';
+import { MAX_SHIELDS, PACES, WORDS, createFlight, formationCapacity, isFlying, timeLimit,
+  wordsLeftInWave, type Flight, type Pace, type Ship } from './game.ts';
 import type { SoundSettings } from './audio';
 
 const KEY = 'spelling-attack.orbital.v1';
@@ -15,16 +16,50 @@ const paceValue = (value: unknown): value is Pace => PACES.some(p => p === value
 const ids = (value: unknown): value is number[] => Array.isArray(value) && value.length <= WORDS.length &&
   value.every(id => count(id) && id < WORDS.length) && new Set(value).size === value.length;
 
+function restoreShips(raw: unknown, flight: Flight): Ship[] | null {
+  if (!Array.isArray(raw) || raw.length !== flight.ships.length) return null;
+  const waveIds = flight.pending.slice(0, wordsLeftInWave(flight));
+  const capacity = formationCapacity(flight);
+  const ships: Ship[] = [];
+  for (const ship of raw) {
+    if (!record(ship) || !count(ship.id) || !waveIds.includes(ship.id) ||
+      !count(ship.lane) || ship.lane >= capacity || typeof ship.progress !== 'number' ||
+      !Number.isFinite(ship.progress) || ship.progress < 0 || ship.progress >= 1) return null;
+    const initial = WORDS[ship.id][0];
+    if (ships.some(other => other.lane === ship.lane || WORDS[other.id][0] === initial)) return null;
+    ships.push({ id: ship.id, lane: ship.lane, progress: ship.progress });
+  }
+  return ships;
+}
+
 function restoreFlight(raw: unknown): Flight | null {
   if (!record(raw) || !paceValue(raw.pace) || !ids(raw.pending) || !ids(raw.mistakes) ||
     !count(raw.shields) || raw.shields > MAX_SHIELDS || !count(raw.score) || !count(raw.chain) ||
     !count(raw.bestChain) || raw.bestChain < raw.chain || typeof raw.prefix !== 'string' ||
-    typeof raw.clean !== 'boolean' || typeof raw.remaining !== 'number' || !Number.isFinite(raw.remaining)) return null;
-  const flight: Flight = { pace: raw.pace, pending: raw.pending, mistakes: raw.mistakes,
-    shields: raw.shields, score: raw.score, chain: raw.chain, bestChain: raw.bestChain,
-    prefix: raw.prefix, clean: raw.clean, remaining: raw.remaining };
-  if (!isFlying(flight) || !target(flight).startsWith(flight.prefix) || flight.prefix === target(flight) ||
-    flight.remaining <= 0 || flight.remaining > timeLimit(flight)) return null;
+    typeof raw.clean !== 'boolean') return null;
+  const flight = createFlight(raw.pace, raw.pending);
+  Object.assign(flight, { mistakes: raw.mistakes, shields: raw.shields, score: raw.score,
+    chain: raw.chain, bestChain: raw.bestChain, prefix: raw.prefix, clean: raw.clean });
+  if (!isFlying(flight)) return null;
+
+  if (raw.ships === undefined) {
+    // Older checkpoints tracked only the lead ship's approach.
+    const lead = flight.ships[0];
+    const duration = timeLimit(flight, lead);
+    if (typeof raw.remaining !== 'number' || !Number.isFinite(raw.remaining) ||
+      raw.remaining <= 0 || raw.remaining > duration) return null;
+    lead.progress = 1 - raw.remaining / duration;
+    flight.locked = flight.prefix ? lead.id : null;
+    if (flight.locked === null) flight.clean = true;
+  } else {
+    const ships = restoreShips(raw.ships, flight);
+    const locked = raw.locked;
+    if (!ships || (locked !== null && (!count(locked) || !ships.some(ship => ship.id === locked)))) return null;
+    flight.ships = ships;
+    flight.locked = locked;
+  }
+  const word = flight.locked === null ? '' : WORDS[flight.locked];
+  if (word ? !flight.prefix || flight.prefix === word || !word.startsWith(flight.prefix) : !!flight.prefix) return null;
   return flight;
 }
 

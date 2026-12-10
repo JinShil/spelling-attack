@@ -1,4 +1,4 @@
-import { WORDS, formation, timeLimit, type Flight } from './game';
+import { WORDS, type Flight } from './game';
 import { makeAsteroid, makeInterceptor, makeRaider, type Vec3 } from './models';
 import { pose, project, Renderer, toWorld, type Lens, type Object3D, type Point, type Pose } from './renderer';
 import { showLetterSlots } from './ui';
@@ -6,13 +6,12 @@ import { showLetterSlots } from './ui';
 export interface View {
   flight: Flight | null;
   speaking: boolean;
-  locked: boolean;
   paused: boolean;
   reduced: boolean;
 }
 interface Particle { p: Vec3; v: Vec3; life: number; max: number; color: string }
 interface Bolt { from: Vec3; to: Vec3; life: number }
-interface Track { at: Vec3; age: number }
+interface Track { at: Vec3; size: number }
 const clamp = (n: number, low: number, high: number) => Math.max(low, Math.min(high,n));
 const mix = (a: number, b: number, t: number) => a+(b-a)*t;
 function lerp(a: Vec3, b: Vec3, t: number): Vec3 { return [mix(a[0],b[0],t),mix(a[1],b[1],t),mix(a[2],b[2],t)]; }
@@ -20,6 +19,7 @@ function anchor(lens: Lens, x: number, y: number, z: number): Vec3 {
   return [(x-.5)*lens.w*z/lens.f,(.5-y)*lens.h*z/lens.f,z];
 }
 const cyan = '#73edff', orange = '#ff8247';
+const lanes = [[.50,.38],[.20,.34],[.80,.34],[.34,.26],[.66,.26]];
 
 export class SpaceScene {
   private renderer: Renderer;
@@ -38,11 +38,12 @@ export class SpaceScene {
   });
   private positions = new Map<number, Track>();
   private player: Pose = pose([0,-1,5],0,0,0,1);
-  private focus?: { id: number; at: Vec3; size: number };
+  private focus?: Track;
   private bolts: Bolt[] = [];
   private particles: Particle[] = [];
   private ring?: { at: Vec3; size: number; life: number; color: string; points: number; word: string };
   private flash = 0;
+  private flashShip?: number;
   private impact = 0;
   private muzzle = 1;
   private lastDraw = -1;
@@ -54,27 +55,29 @@ export class SpaceScene {
     this.renderer = new Renderer(meshes);
   }
 
-  shoot() {
-    if (!this.focus) return;
+  shoot(id: number) {
+    const target=this.positions.get(id);
+    if (!target) return;
     this.muzzle *= -1;
-    this.bolts.push({ from: toWorld(this.player,[this.muzzle*.72,.04,-.15]), to: [...this.focus.at], life: .22 });
+    this.bolts.push({ from: toWorld(this.player,[this.muzzle*.72,.04,-.15]), to: [...target.at], life: .22 });
     this.flash = .16;
-    this.burst(this.focus.at, 6, 2.5, cyan);
+    this.flashShip = id;
+    this.burst(target.at, 6, 2.5, cyan);
   }
-  destroy(points: number, word: string) {
-    if (!this.focus) return;
-    this.burst(this.focus.at, 42, 6.5, orange);
-    this.burst(this.focus.at, 16, 5, cyan);
-    this.ring = { at: [...this.focus.at], size: this.focus.size, life: .65, color: orange, points, word };
-    this.positions.delete(this.focus.id);
-    this.focus = undefined;
+  destroy(id: number, points: number) {
+    const target=this.positions.get(id);
+    if (!target) return;
+    this.burst(target.at, 42, 6.5, orange);
+    this.burst(target.at, 16, 5, cyan);
+    this.ring = { at: [...target.at], size: target.size, life: .65, color: orange, points, word: WORDS[id] };
+    this.positions.delete(id);
   }
-  hitShield() {
+  hitShield(id: number) {
     this.impact = .55;
-    if (this.focus) {
-      this.burst(this.focus.at, 26, 5, orange);
-      this.positions.delete(this.focus.id);
-      this.focus = undefined;
+    const target=this.positions.get(id);
+    if (target) {
+      this.burst(target.at, 26, 5, orange);
+      this.positions.delete(id);
     }
   }
   reset() {
@@ -122,14 +125,14 @@ export class SpaceScene {
     this.starfield(menu);
     this.asteroids(objects,menu);
     if (menu) this.showcase(objects);
-    else this.squad(objects,view.flight!,dt,view.locked);
+    else this.squad(objects,view.flight!,dt);
     this.thrusters();
     objects.push({ ...this.player, mesh:this.hero });
     this.renderer.draw(l,objects,this.fx);
     this.effectsFrame(dt,view.reduced);
-    if (!menu && this.focus && view.locked) this.reticle(view.speaking);
+    if (!menu && this.focus) this.reticle(view.speaking);
     let labels = this.positions.size;
-    if (this.ring && !view.locked && !menu) {
+    if (this.ring && !this.focus && !menu) {
       const { at, size, word } = this.ring;
       this.placeWord(labels++, project(l,at), this.bracketRadius(size,at[2]), word.length, word, 'cleared');
     }
@@ -176,36 +179,34 @@ export class SpaceScene {
       objects.push({ ...pose(p,-.65,.97,.3,.57-i*.05),mesh:this.raiders[i] });
     }
   }
-  private squad(objects: Object3D[], flight: Flight, dt: number, locked: boolean) {
+  private squad(objects: Object3D[], flight: Flight, dt: number) {
     const l=this.lens,t=this.age, mobile=l.w/l.h<1;
-    const ids=formation(flight);
-    const progress=clamp(1-flight.remaining/timeLimit(flight),0,1);
-    for (const id of this.positions.keys()) if (!ids.includes(id)) this.positions.delete(id);
+    const compact=l.h<550;
+    for (const id of this.positions.keys()) if (!flight.ships.some(ship=>ship.id===id)) this.positions.delete(id);
     this.focus=undefined;
-    for (const [i,id] of ids.entries()) {
-      const lead=i===0, lane=Math.sin(id*2.41+1), drift=Math.sin(t*.68+id);
-      const track=this.positions.get(id), age=(track?.age ?? 0)+dt;
-      const depth=lead ? mix(22,6.8,progress**1.14)
-        : [0,26,29,33,36][i]+12*Math.exp(-age/8)+Math.sin(t*.44+id)*.55;
-      const x=lead ? .50+(lane*.135+drift*.05)*(1-progress) : [0,.235,.762,.35,.65][i]+drift*.034;
-      const y=lead?mix(.40,.57,progress)+Math.sin(t*.49+id)*.015:[0,.30,.335,.225,.225][i]+Math.sin(t*.51+id)*.014;
+    for (const [i,{id,lane,progress}] of flight.ships.entries()) {
+      const [startX,startY]=lanes[lane];
+      const depth=mix(27,6.8,progress);
+      const x=mix(startX,.5+(startX-.5)*.54,progress)+Math.sin(t*.68+id)*.017;
+      const y=mix(startY,.51+(startY-.30)*.65,progress)+Math.sin(t*.51+id)*.012;
       const goal=anchor(l,x,y,depth);
-      let at=track?.at;
-      if (!at) at=lerp(goal,anchor(l,.5+(x-.5)*.68,y-.045,depth+5),.82);
-      at=lerp(at,goal,1-Math.exp(-dt*(lead?4.5:2.8)));
-      this.positions.set(id,{at,age});
-      const size = mobile ? 1.31 : 1.57;
+      const at=lerp(this.positions.get(id)?.at ?? goal,goal,1-Math.exp(-dt*4.5));
+      const size=compact?1.08:mobile?1.25:1.57;
+      const track={at,size};
+      this.positions.set(id,track);
+      const active=flight.locked===id;
       const rot=pose(at,.70+Math.sin(t*.78+id)*.13,Math.PI+.37*Math.sin(t*.46+id),.23*Math.sin(t*.72+id),size);
-      objects.push({ ...rot,mesh:this.raiders[id%3],flash:lead&&locked?this.flash/.16:0 });
-      if (lead&&locked) this.focus={id,at,size};
+      objects.push({ ...rot,mesh:this.raiders[id%3],flash:active&&this.flashShip===id?this.flash/.16:0 });
+      if (active) this.focus=track;
       const p=project(l,at), rr=clamp(l.f*size/at[2]*.8,6,70);
       this.glow(this.sky,p,rr*1.45,'rgba(255,78,36,.18)');
-      const active=lead && locked;
-      this.placeWord(i, p, this.bracketRadius(size,at[2]), WORDS[id].length, active ? flight.prefix : '', active ? 'locked' : 'waiting');
+      const word=WORDS[id];
+      this.placeWord(i, p, this.bracketRadius(size,at[2]), word.length,
+        active ? flight.prefix : word[0].toUpperCase(), active ? 'locked' : 'waiting');
     }
     const aim=this.focus ? project(l,this.focus.at).x/l.w-.5 : 0;
     const z=5.1, desired=Math.min(l.w*(mobile ? .34 : .23),l.h*.29);
-    const consoleHeight=l.h<550 || mobile ? 87 : 124;
+    const consoleHeight=compact || mobile ? 87 : 124;
     const y=Math.min(l.h*.735,l.h-consoleHeight-desired*.56)/l.h;
     const at=anchor(l,.5+aim*.15,y+Math.sin(t*1.45)*.003,z);
     this.player=pose(at,-.30,-aim*.58,-aim*.8+Math.sin(t*.73)*.027,desired*z/l.f/2.3);
