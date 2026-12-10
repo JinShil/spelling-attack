@@ -1,118 +1,126 @@
-"""Render the mission cues as 24 kHz mono WAV with Qwen3-TTS."""
+"""Render the mission vocabulary to lossless WAVs during word list authoring."""
 
 import argparse
+import base64
+from io import BytesIO
 import json
 import math
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 from tempfile import TemporaryDirectory
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 import wave
-
-import numpy as np
-from parselmouth import Sound
-from parselmouth.praat import call
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PITCH_CENTER_HZ = 162.0
-TAKE_SEEDS = {
-    "bed": 378, "bird": 378, "cat": 378, "cup": 378,
-    "duck": 2019, "hat": 16, "lamp": 812, "map": 16,
-}
-# Each cutoff preserves the original pronunciation and ends in the silence
-# before the next sentence.
-FIRST_WORD_TAKES = {
-    "nest": ("Nest. A bird builds a nest.", 1.00),
-    "pen": ("Pen. Write with a pen.", 0.90),
-    "sun": ("Sun. The sun lights the sky.", 1.15),
-}
+OUTPUT = ROOT / "public" / "voice"
+SAMPLE_RATE = 24000
+MODEL = "gpt-audio-1.5"
+VOICE = "cedar"
+PROMPT = (
+    "Read the input word aloud exactly once as a spelling cue for children. "
+    "Use a clear American English accent, an unhurried pace, and the matter-of-fact delivery "
+    "of a teacher reading a spelling list. "
+    "Articulate the opening and closing consonants and use natural speech inflection. "
+    "Speak only the input word."
+)
 
 
-def match_volume(path, end_seconds=None):
-    with wave.open(str(path), "rb") as recording:
-        params = recording.getparams()
-        if (params.nchannels, params.sampwidth, params.framerate) != (1, 2, 24000):
-            raise ValueError(f"{path.name} must be 24 kHz mono PCM16")
-        samples = [sample for (sample,) in struct.iter_unpack("<h", recording.readframes(params.nframes))]
-    peak = max(map(abs, samples), default=0)
+def render_word(word: str, api_key: str) -> bytes:
+    request = Request(
+        "https://api.openai.com/v1/chat/completions",
+        json.dumps({
+            "model": MODEL,
+            "modalities": ["text", "audio"],
+            "audio": {"voice": VOICE, "format": "wav"},
+            "messages": [{"role": "system", "content": PROMPT}, {"role": "user", "content": word}],
+            "max_completion_tokens": 200,
+            "store": False,
+        }).encode(),
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+    )
+
+    for _ in range(3):
+        try:
+            with urlopen(request, timeout=60) as response:
+                choice = json.load(response)["choices"][0]
+        except HTTPError as error:
+            raise RuntimeError(f"OpenAI returned HTTP {error.code} while rendering {word!r}") from None
+        audio = choice["message"].get("audio") or {}
+        spoken = (audio.get("transcript") or "").strip().rstrip(".!?").casefold()
+        if choice["finish_reason"] == "stop" and spoken == word and audio.get("data"):
+            return base64.b64decode(audio["data"], validate=True)
+
+    raise ValueError(f"No complete one-word recording of {word!r} was returned")
+
+
+def save_recording(data: bytes, path: Path) -> None:
+    with wave.open(BytesIO(data), "rb") as recording:
+        if (recording.getnchannels(), recording.getsampwidth(), recording.getframerate()) != (1, 2, SAMPLE_RATE):
+            raise ValueError(f"{path.name} requires 24 kHz mono PCM16")
+        # The API can use a streaming size in its header. Count the bytes actually received.
+        frames = recording.readframes(6 * SAMPLE_RATE + 1)
+    frame_count = len(frames) // 2
+    if len(frames) % 2 or not SAMPLE_RATE // 10 <= frame_count <= 6 * SAMPLE_RATE:
+        raise ValueError(f"{path.name} has an invalid recording length")
+
+    samples = [sample for (sample,) in struct.iter_unpack("<h", frames)]
+    peak = max(map(abs, samples))
     if peak == 0:
         raise ValueError(f"{path.name} contains no audio")
     rms = math.sqrt(sum(sample * sample for sample in samples) / len(samples))
-    # Use one gain per recording to even out playback volume and leave peak headroom.
+    # Apply one gain to the whole take to match game playback levels and leave peak headroom.
     gain = min(3100 / rms, 27800 / peak)
-    if end_seconds is not None:
-        samples = samples[:round(end_seconds * params.framerate)]
     leveled = struct.pack(f"<{len(samples)}h", *(round(sample * gain) for sample in samples))
     with wave.open(str(path), "wb") as recording:
-        recording.setparams(params)
+        recording.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
         recording.writeframes(leveled)
 
 
-def match_intonation(path: Path) -> None:
-    source = Sound(str(path))
-    manipulation = call(source, "To Manipulation", 0.01, 70, 420)
-    original = call(manipulation, "Extract pitch tier")
-    count = call(original, "Get number of points")
-    if count < 2:
-        raise ValueError(f"Could not measure the voice pitch in {path.name}")
-
-    start = call(original, "Get time from index", 1)
-    end = call(original, "Get time from index", count)
-    target = call("Create PitchTier", path.stem, source.xmin, source.xmax)
-    for index in range(1, count + 1):
-        time = call(original, "Get time from index", index)
-        pitch = call(original, "Get value at index", index)
-        progress = (time - start) / (end - start)
-        # A steady opening and a small fall, with some of the original pitch movement.
-        goal = 1.3 - 3.0 * progress**1.3
-        original_offset = 12 * math.log2(pitch / PITCH_CENTER_HZ)
-        shift = max(-9.5, min(9.5, 0.87 * (goal - original_offset)))
-        call(target, "Add point", time, pitch * 2 ** (shift / 12))
-
-    call([target, manipulation], "Replace pitch tier")
-    adjusted = call(manipulation, "Get resynthesis (overlap-add)")
-    adjusted.values[:] *= min(
-        np.linalg.norm(source.values) / np.linalg.norm(adjusted.values),
-        0.85 / np.abs(adjusted.values).max(),
-    )
-    adjusted.save(str(path), "WAV")
-
-
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("model", type=Path, help="Path to the Qwen3-TTS 0.6B CustomVoice Q8_0 GGUF for speech.cpp")
-    parser.add_argument("--speech", default="speech", help="Path to the speech.cpp executable")
+    parser.add_argument("words", nargs="*", help="Regenerate these words from the mission vocabulary")
+    parser.add_argument("--replace", action="store_true", help="Regenerate the entire mission vocabulary")
     args = parser.parse_args()
-    if not args.model.is_file():
-        parser.error(f"Model file does not exist: {args.model}")
-    manifest = subprocess.check_output(
+
+    manifest = json.loads(subprocess.check_output(
         ["node", "--experimental-strip-types", "--input-type=module", "-e",
          "import { WORDS } from './src/game.ts'; console.log(JSON.stringify(WORDS));"],
         cwd=ROOT, text=True,
-    )
-    output = ROOT / "public" / "voice"
-    output.mkdir(exist_ok=True)
-    threads = str(min(8, os.cpu_count() or 1))
+    ))
+    if any(re.fullmatch("[a-z]+", word) is None for word in manifest):
+        parser.error("Mission words must use lowercase English letters")
+    unknown = set(args.words) - set(manifest)
+    if unknown:
+        parser.error(f"Unknown mission words: {', '.join(sorted(unknown))}")
+
+    if args.words and args.replace:
+        parser.error("Pass individual words or use --replace")
+    if args.words:
+        words = list(dict.fromkeys(args.words))
+    else:
+        words = [word for word in manifest if args.replace or not (OUTPUT / f"{word}.wav").exists()]
+    if not words:
+        print("All mission words already have recordings.")
+        return
+
+    api_key = os.environ.get("OPENAI_API_KEY")
+    if not api_key:
+        parser.error("Set OPENAI_API_KEY to render recordings")
+
     with TemporaryDirectory(dir=ROOT) as staging:
-        staging = Path(staging)
         clips = []
-        for word in json.loads(manifest):
-            text, end_seconds = FIRST_WORD_TAKES.get(word, (word.capitalize() + ".", None))
-            path = staging / f"{word}.wav"
-            subprocess.run(
-                [args.speech, "tts", str(args.model), "--device", "cpu", "--threads", threads,
-                 "--voice", "aiden", "--language", "en", "--seed", str(TAKE_SEEDS.get(word, 478)),
-                 "--temperature", "0.65", "-o", str(path), text],
-                check=True,
-            )
-            match_volume(path, end_seconds)
-            match_intonation(path)
-            clips.append(path)
+        for word in words:
+            clip = Path(staging) / f"{word}.wav"
+            save_recording(render_word(word, api_key), clip)
+            clips.append(clip)
+            print(f"Rendered {word}", flush=True)
         for clip in clips:
-            clip.replace(output / clip.name)
-            print(f"{clip.name}  {(output / clip.name).stat().st_size} bytes")
+            clip.replace(OUTPUT / clip.name)
 
 
 if __name__ == "__main__":

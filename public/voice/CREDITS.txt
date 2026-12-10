@@ -1,14 +1,8 @@
 Orbital Intercept voice recordings
 
-The word cues were generated offline with Qwen3-TTS-12Hz-0.6B-CustomVoice
-using Aiden, the model's American male voice. The clips were volume-matched
-and given a consistent falling intonation with Praat overlap-add resynthesis.
-They are saved as uncompressed 24 kHz mono PCM WAVs.
+The word cues are AI-generated with OpenAI GPT-Audio-1.5 using its
+Cedar voice. Each clip contains one word spoken in American English.
+The clips are volume-matched and saved as 24 kHz mono PCM WAV files.
 
-Qwen3-TTS model and voice descriptions
-https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
-https://github.com/QwenLM/Qwen3-TTS#python-package-usage
-
-Q8_0 model conversion and local generator
-https://huggingface.co/sakasegawa/Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF
-https://github.com/nyosegawa/speech.cpp/releases/tag/v0.15.0
+Voice model
+https://developers.openai.com/api/docs/models/gpt-audio-1.5

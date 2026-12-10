@@ -39,15 +39,14 @@ The mission uses the fixed `WORDS` array in `src/game.ts`. GitHub Pages serves o
 
 The Barlow font license is in `public/fonts/` and the artwork credits are in `public/art/CREDITS.txt`.
 
-### Regenerating the voice recordings
+### Recording a word list
 
-Each clip contains a single word spoken in Qwen3-TTS’s American male Aiden voice. The generator uses Praat to give the cues a consistent, gently falling pitch. [Voice credits](public/voice/CREDITS.txt)
-
-To regenerate them, download the Q8_0 GGUF and put `speech` on your path or pass its location with `--speech`. Run the following from the project root. [Voice model](https://huggingface.co/sakasegawa/Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF) · [speech.cpp release](https://github.com/nyosegawa/speech.cpp/releases/tag/v0.15.0)
+When you edit `WORDS` in `src/game.ts`, run the generator from the project root with Python 3.12 and `OPENAI_API_KEY` set in your shell. It creates a single 24 kHz mono PCM WAV for each new word using GPT-Audio-1.5’s Cedar voice. [Voice credits](public/voice/CREDITS.txt)
 
 ```sh
-python -m pip install praat-parselmouth==0.4.7
-python scripts/generate-voice.py path/to/Qwen3-TTS-12Hz-0.6B-CustomVoice-Q8_0.gguf
+python scripts/generate-voice.py
 ```
 
-Commit the generated WAVs with the vocabulary change and remove clips for retired words. The website build uses those files directly.
+Pass words such as `nest pen` to record them again, or use `--replace` to record the full list again. Review the recordings, remove WAVs for retired words, and commit the clips in `public/voice/` with the vocabulary change. When replacing existing clips, increment the URL revision in `src/audio.ts`.
+
+The website build publishes the committed WAVs. The API key is used by the authoring command.

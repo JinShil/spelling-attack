@@ -222,7 +222,7 @@ function dialogHTML(name: Dialog) {
   const close=`<button class="dialog-close square" data-action="close" type="button" aria-label="Close">${icon('close')}</button>`;
   const head=(title: string,glyph: string)=>`<div class="dialog-mark">${icon(glyph)}</div><h2 id="dialog-title">${title}</h2>`;
   if (name==='help') return close+head('How to play','cross')+`<ol class="steps">
-    <li>${icon('sound')}<div><b>Listen for the target.</b><p>The bracketed ship speaks its word. One ship transmits at a time.</p></div></li>
+    <li>${icon('sound')}<div><b>Listen for the target.</b><p>The bracketed ship says its word in an AI-generated voice. One ship transmits at a time.</p></div></li>
     <li>${icon('keyboard')}<div><b>Type to fire.</b><p>Each correct letter fires a laser. The final letter destroys the ship. Your correct letters stay locked in.</p></div></li>
     <li>${icon('shield')}<div><b>Protect your shields.</b><p>Clear all 20 words before three ships reach you. A missed ship returns for another pass.</p></div></li></ol>`+action('close','Got it','arrow','launch');
   if (name==='settings') return close+head('Settings','settings')+
