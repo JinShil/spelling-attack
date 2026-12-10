@@ -53,7 +53,7 @@ async function observeRealRecordings(page) {
     };
   });
 }
-const wordHeard = page=>page.evaluate(()=>window.testVoice.calls.at(-1).match(/\/voice\/([a-z]+)\.wav$/)[1]);
+const wordHeard = page=>page.evaluate(()=>window.testVoice.calls.at(-1).match(/\/voice\/([a-z]+)\.mp3$/)[1]);
 const ready = page=>expect(page.locator('#signal-label')).toHaveText('SIGNAL LOCKED');
 const launch = page=>page.getByRole('button',{name:'Launch mission'}).click();
 const expectSlots = (row, word, typed='') => expect(row.locator(':scope > span')).toHaveText(
@@ -160,6 +160,20 @@ test('the full mission clears exactly twenty individual words and offers an unti
   }
   await expect(page.getByRole('heading',{name:'Sector cleared!'})).toBeVisible();
   expect(new Set(heard).size).toBe(20);
+  const invalidClips=await page.evaluate(async()=>{
+    const clips=new Set(window.testVoice.calls);
+    const decoder=new OfflineAudioContext(1,1,22050);
+    const quiet=[];
+    for (const url of clips) {
+      const response=await fetch(url);
+      const audio=await decoder.decodeAudioData(await response.arrayBuffer());
+      const samples=audio.getChannelData(0);
+      const energy=samples.reduce((sum,sample)=>sum+sample*sample,0)/samples.length;
+      if (audio.duration<.2 || energy<.0001) quiet.push(url);
+    }
+    return quiet;
+  });
+  expect(invalidClips).toEqual([]);
   const saved=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)),key);
   expect(saved.flight).toBeNull();expect(saved.best).toBeGreaterThan(2000);
   await page.getByRole('button',{name:'Practice tricky words'}).click(); await ready(page);
@@ -172,7 +186,7 @@ test('the full mission clears exactly twenty individual words and offers an unti
 });
 
 test('a failed word recording pauses the flight and retry plays that same file from the site',async({page,baseURL})=>{
-  test.skip(!await page.evaluate(()=>new Audio().canPlayType('audio/wav')),'Browser runtime has no WAV decoder');
+  expect(await page.evaluate(()=>new Audio().canPlayType('audio/mpeg'))).toMatch(/maybe|probably/);
   await observeRealRecordings(page);
   let available=false;
   const attempts=[],requests=[];
@@ -180,7 +194,7 @@ test('a failed word recording pauses the flight and retry plays that same file f
   // Native WebKit media requests can bypass Playwright's route interception.
   // Serve a real HTTP failure, then forward the identical URL to the static preview.
   const server=createServer((request,response)=>{
-    if (/\/voice\/[a-z]+\.wav$/.test(request.url)) {
+    if (/\/voice\/[a-z]+\.mp3$/.test(request.url)) {
       attempts.push(request.url);
       if (!available) {
         response.writeHead(503,{'Cache-Control':'no-store'}).end();

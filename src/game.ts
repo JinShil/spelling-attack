@@ -30,7 +30,11 @@ export function target(flight: Flight) { return WORDS[flight.pending[0]]; }
 export function isFlying(flight: Flight) { return flight.shields > 0 && flight.pending.length > 0; }
 export function cueFor(id: number) {
   const word = WORDS[id];
-  return word === 'sun' ? 'Sun. The sun lights the sky.' : word;
+  if (word === 'sun') return 'Sun. The sun lights the sky.';
+  // These cues use a different intonation to make the opening consonant clearer.
+  if (word === 'hat') return 'Hat?';
+  if (word === 'ship') return 'Ship!';
+  return word;
 }
 
 export function timeLimit(flight: Flight) {

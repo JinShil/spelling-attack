@@ -1,0 +1,14 @@
+Orbital Intercept voice recordings
+
+The word cues were synthesized with the Piper en_US-libritts-high model, using
+speaker p2531 (Greg Weeks). The clips use original cue text and were encoded
+as mono MP3 for playback in the game.
+
+Piper voice model and configuration
+https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/libritts/high
+
+Model training data
+Heiga Zen et al., LibriTTS: A Corpus Derived from LibriSpeech for Text-to-Speech.
+The LibriTTS dataset is licensed under Creative Commons Attribution 4.0.
+https://www.openslr.org/60/
+https://creativecommons.org/licenses/by/4.0/

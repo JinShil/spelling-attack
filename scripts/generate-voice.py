@@ -1,23 +1,25 @@
-"""Render the mission cues for GitHub Pages with a local Kokoro v1.0 model."""
+"""Render the mission cues as mono MP3 files with local Piper and FFmpeg."""
 
 import argparse
+import io
 import json
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 import wave
 
-import numpy as np
-from kokoro_onnx import Kokoro
+import onnxruntime
+from piper_tts import PiperVoice, SynthesisConfig
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VOICE = "am_michael"
+SPEAKER = "p2531"  # LibriTTS reader Greg Weeks
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("model", type=Path, help="Path to kokoro-v1.0.onnx")
-    parser.add_argument("voices", type=Path, help="Path to voices-v1.0.bin")
+    parser.add_argument("model", type=Path, help="Path to en_US-libritts-high.onnx, beside its .onnx.json config")
+    parser.add_argument("--ffmpeg", default="ffmpeg", help="FFmpeg executable with libmp3lame")
     args = parser.parse_args()
     manifest = subprocess.check_output(
         ["node", "--experimental-strip-types", "--input-type=module", "-e",
@@ -25,23 +27,37 @@ def main():
          "console.log(JSON.stringify(WORDS.map((word, id) => [word, cueFor(id)])));"],
         cwd=ROOT, text=True,
     )
-    model = Kokoro(str(args.model), str(args.voices))
+    onnxruntime.set_seed(478)
+    voice = PiperVoice.load(args.model)
+    settings = SynthesisConfig(
+        speaker_id=voice.config.speaker_id_map[SPEAKER],
+        length_scale=1.16,
+        noise_scale=0.35,
+        noise_w_scale=0.2,
+        volume=0.84,
+        sentence_silence=0.18,
+    )
     output = ROOT / "public" / "voice"
     output.mkdir(exist_ok=True)
-    for word, cue in json.loads(manifest):
-        text = cue[0].upper() + cue[1:].rstrip(".") + "."
-        samples, rate = model.create(text, voice=VOICE, speed=0.9, lang="en-us")
-        peak = np.max(np.abs(samples), initial=0)
-        if not np.isfinite(peak) or peak < 0.005:
-            raise ValueError(f"Empty or invalid recording for {word}")
-        # Even out the recording levels and keep some headroom for the laser effects.
-        samples = samples * (0.86 / peak)
-        pcm = np.rint(samples * 32767).astype("<i2")
-        path = output / f"{word}.wav"
-        with wave.open(str(path), "wb") as clip:
-            clip.setparams((1, 2, rate, 0, "NONE", "not compressed"))
-            clip.writeframes(pcm.tobytes())
-        print(f"{path.name}  {len(pcm) / rate:.2f}s", flush=True)
+    with TemporaryDirectory(dir=output.parent) as staging:
+        clips = []
+        for word, cue in json.loads(manifest):
+            text = cue[0].upper() + cue[1:]
+            if not text.endswith((".", "!", "?")):
+                text += "."
+            master = io.BytesIO()
+            with wave.open(master, "wb") as clip:
+                voice.synthesize_wav(text, clip, settings)
+            path = Path(staging) / f"{word}.mp3"
+            subprocess.run(
+                [args.ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "wav", "-i", "pipe:0",
+                 "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k", str(path)],
+                input=master.getvalue(), check=True,
+            )
+            clips.append(path)
+        for clip in clips:
+            clip.replace(output / clip.name)
+            print(f"{clip.name}  {(output / clip.name).stat().st_size} bytes")
 
 
 if __name__ == "__main__":

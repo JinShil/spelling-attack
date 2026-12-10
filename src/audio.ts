@@ -92,7 +92,7 @@ export class GameAudio {
       radio.addEventListener('pause', paused);
       try {
         if (this.loadedWord !== word) {
-          radio.src = `${import.meta.env.BASE_URL}voice/${word}.wav`;
+          radio.src = `${import.meta.env.BASE_URL}voice/${word}.mp3`;
           this.loadedWord = word;
         } else if (radio.error) {
           radio.load();
