@@ -59,7 +59,7 @@ function restoreFlight(raw: unknown): Flight | null {
     flight.locked = locked;
   }
   const word = flight.locked === null ? '' : WORDS[flight.locked];
-  if (word ? !flight.prefix || flight.prefix === word || !word.startsWith(flight.prefix) : !!flight.prefix) return null;
+  if (word ? flight.prefix === word || !word.startsWith(flight.prefix) : !!flight.prefix) return null;
   return flight;
 }
 

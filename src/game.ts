@@ -95,6 +95,16 @@ export type Shot =
   | { kind: 'miss' }
   | { kind: 'hit' | 'destroyed'; id: number };
 
+export function lockTarget(flight: Flight, id: number): boolean {
+  if (!isFlying(flight) || !flight.ships.some(ship => ship.id === id)) return false;
+  if (flight.locked !== id) {
+    flight.locked = id;
+    flight.prefix = '';
+    flight.clean = true;
+  }
+  return true;
+}
+
 export function fireLetter(flight: Flight, letter: string): Shot {
   if (!isFlying(flight) || !/^[a-z]$/i.test(letter)) return { kind: 'ignored' };
   const key = letter.toLowerCase();
@@ -103,7 +113,7 @@ export function fireLetter(flight: Flight, letter: string): Shot {
     markMiss(flight, id);
     return { kind: 'miss' };
   }
-  flight.locked = id;
+  if (flight.locked === null) lockTarget(flight, id);
   flight.prefix += key;
   const word = WORDS[id];
   if (flight.prefix !== word) return { kind: 'hit', id };

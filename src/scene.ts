@@ -3,9 +3,11 @@ import { makeAsteroid, makeInterceptor, makeRaider, type Vec3 } from './models';
 import { pose, project, Renderer, toWorld, type Lens, type Object3D, type Point, type Pose } from './renderer';
 import { showLetterSlots } from './ui';
 
+interface RadioView { id: number; speaking: boolean }
+
 export interface View {
   flight: Flight | null;
-  speaking: boolean;
+  radio: RadioView | null;
   paused: boolean;
   reduced: boolean;
 }
@@ -18,7 +20,7 @@ function lerp(a: Vec3, b: Vec3, t: number): Vec3 { return [mix(a[0],b[0],t),mix(
 function anchor(lens: Lens, x: number, y: number, z: number): Vec3 {
   return [(x-.5)*lens.w*z/lens.f,(.5-y)*lens.h*z/lens.f,z];
 }
-const cyan = '#73edff', orange = '#ff8247';
+const cyan = '#73edff', orange = '#ff8247', gold = '#ffdc9b';
 const lanes = [[.50,.38],[.20,.34],[.80,.34],[.34,.26],[.66,.26]];
 
 export class SpaceScene {
@@ -125,12 +127,15 @@ export class SpaceScene {
     this.starfield(menu);
     this.asteroids(objects,menu);
     if (menu) this.showcase(objects);
-    else this.squad(objects,view.flight!,dt);
+    else this.squad(objects,view.flight!,dt,view.radio);
     this.thrusters();
     objects.push({ ...this.player, mesh:this.hero });
     this.renderer.draw(l,objects,this.fx);
     this.effectsFrame(dt,view.reduced);
-    if (!menu && this.focus) this.reticle(view.speaking);
+    const radio=view.radio ? this.positions.get(view.radio.id) : undefined;
+    const speaking=view.radio?.speaking ?? false;
+    if (radio && radio!==this.focus) this.markShip(radio,false,speaking);
+    if (this.focus) this.markShip(this.focus,true,this.focus===radio && speaking);
     let labels = this.positions.size;
     if (this.ring && !this.focus && !menu) {
       const { at, size, word } = this.ring;
@@ -179,7 +184,7 @@ export class SpaceScene {
       objects.push({ ...pose(p,-.65,.97,.3,.57-i*.05),mesh:this.raiders[i] });
     }
   }
-  private squad(objects: Object3D[], flight: Flight, dt: number) {
+  private squad(objects: Object3D[], flight: Flight, dt: number, radio: RadioView | null) {
     const l=this.lens,t=this.age, mobile=l.w/l.h<1;
     const compact=l.h<550;
     for (const id of this.positions.keys()) if (!flight.ships.some(ship=>ship.id===id)) this.positions.delete(id);
@@ -195,14 +200,18 @@ export class SpaceScene {
       const track={at,size};
       this.positions.set(id,track);
       const active=flight.locked===id;
+      const speaking=radio?.id===id && radio.speaking;
+      const marker=speaking ? 'speaking' : radio?.id===id && !active ? 'cued' : undefined;
       const rot=pose(at,.70+Math.sin(t*.78+id)*.13,Math.PI+.37*Math.sin(t*.46+id),.23*Math.sin(t*.72+id),size);
       objects.push({ ...rot,mesh:this.raiders[id%3],flash:active&&this.flashShip===id?this.flash/.16:0 });
       if (active) this.focus=track;
       const p=project(l,at), rr=clamp(l.f*size/at[2]*.8,6,70);
-      this.glow(this.sky,p,rr*1.45,'rgba(255,78,36,.18)');
+      if (speaking) this.glow(this.sky,p,rr*1.9,'rgba(255,205,119,.65)');
+      else this.glow(this.sky,p,rr*1.45,'rgba(255,78,36,.18)');
       const word=WORDS[id];
-      this.placeWord(i, p, this.bracketRadius(size,at[2]), word.length,
-        active ? flight.prefix : word[0].toUpperCase(), active ? 'locked' : 'waiting');
+      const prefix=active ? flight.prefix : '';
+      this.placeWord(i, p, this.bracketRadius(size,at[2]), word.length, prefix || word[0].toUpperCase(),
+        active ? 'locked' : 'waiting', marker, active && !prefix);
     }
     const aim=this.focus ? project(l,this.focus.at).x/l.w-.5 : 0;
     const z=5.1, desired=Math.min(l.w*(mobile ? .34 : .23),l.h*.29);
@@ -276,37 +285,44 @@ export class SpaceScene {
     const l = this.lens;
     return clamp(l.f*size*1.55/depth+7, 24, Math.min(l.w*.26,l.h*.22));
   }
-  private placeWord(index: number, p: Point, radius: number, length: number, typed: string, state: 'waiting' | 'locked' | 'cleared') {
+  private placeWord(index: number, p: Point, radius: number, length: number, typed: string,
+    state: 'waiting' | 'locked' | 'cleared', marker?: 'speaking' | 'cued', hint = false) {
     let row = this.wordLayer.children.item(index) as HTMLElement | null;
     if (!row) {
       row = document.createElement('div');
       this.wordLayer.append(row);
     }
-    const classes = 'ship-word slots ' + state;
+    const classes = 'ship-word slots ' + state + (marker ? ' ' + marker : '') + (hint ? ' hint' : '');
     if (row.className !== classes) row.className = classes;
     showLetterSlots(row, length, typed);
     const x = Math.round(p.x), y = Math.round(p.y + radius*.74 + 3);
     row.style.transform = `translate(${x}px,${y}px) translateX(-50%)`;
   }
-  private reticle(speaking: boolean) {
-    const ctx=this.fx,l=this.lens,f=this.focus!;
-    const p=project(l,f.at), r=this.bracketRadius(f.size,f.at[2]);
-    const color=speaking?'#fff5ca':cyan;
-    ctx.save(); ctx.strokeStyle=color; ctx.lineWidth=1.5;
-    ctx.shadowColor='rgba(0,12,19,.9)'; ctx.shadowBlur=3;
-    for (const x of [-1,1]) for (const y of [-1,1]) {
-      ctx.beginPath(); ctx.moveTo(p.x+x*r,p.y+y*(r*.74-8)); ctx.lineTo(p.x+x*r,p.y+y*r*.74);
-      ctx.lineTo(p.x+x*(r-8),p.y+y*r*.74); ctx.stroke();
+  private markShip(ship: Track, locked: boolean, speaking: boolean) {
+    const ctx=this.fx,l=this.lens;
+    const p=project(l,ship.at), r=this.bracketRadius(ship.size,ship.at[2]);
+    const color=locked && !speaking ? cyan : gold;
+    ctx.save();
+    if (locked) {
+      ctx.strokeStyle=cyan; ctx.lineWidth=1.5;
+      ctx.shadowColor='rgba(0,12,19,.9)'; ctx.shadowBlur=3;
+      for (const x of [-1,1]) for (const y of [-1,1]) {
+        ctx.beginPath(); ctx.moveTo(p.x+x*r,p.y+y*(r*.74-8)); ctx.lineTo(p.x+x*r,p.y+y*r*.74);
+        ctx.lineTo(p.x+x*(r-8),p.y+y*r*.74); ctx.stroke();
+      }
     }
     ctx.shadowBlur=0; ctx.font='700 11px Barlow, sans-serif'; ctx.textAlign='center'; ctx.textBaseline='bottom';
-    const label=speaking?'TRANSMITTING':'TARGET LOCK', width=ctx.measureText(label).width+24;
+    const label=locked ? (speaking ? 'LOCKED · SPEAKING' : 'TARGET LOCK') : (speaking ? 'SPEAKING' : 'ENTER TO LOCK');
+    const width=ctx.measureText(label).width+(speaking?24:12);
     const y=p.y-r*.74-8;
     ctx.fillStyle='rgba(2,14,26,.88)'; ctx.fillRect(p.x-width/2-3,y-14,width+6,17);
-    ctx.fillStyle=color; ctx.fillText(label,p.x+7,y+1);
-    const gx=p.x-width/2+6;
-    for(let i=0;i<4;i++) {
-      const bar=speaking?3+5*Math.abs(Math.sin(this.age*13+i*1.4)):3+(i%3)*2;
-      ctx.fillRect(gx+i*2.5,y-5-bar/2,1.3,bar);
+    ctx.fillStyle=color; ctx.fillText(label,p.x+(speaking?7:0),y+1);
+    if (speaking) {
+      const gx=p.x-width/2+6;
+      for(let i=0;i<4;i++) {
+        const bar=3+5*Math.abs(Math.sin(this.age*13+i*1.4));
+        ctx.fillRect(gx+i*2.5,y-5-bar/2,1.3,bar);
+      }
     }
     ctx.restore();
   }

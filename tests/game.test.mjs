@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { WORDS, WAVE_SIZE, PACES, advance, cleared, createFlight, fireLetter, isFlying, newFlight, timeLimit, wave } from '../src/game.ts';
+import { WORDS, WAVE_SIZE, PACES, advance, cleared, createFlight, fireLetter, isFlying, lockTarget, newFlight, timeLimit, wave } from '../src/game.ts';
 import { loadPilot, savePilot } from '../src/save.ts';
 
 function spell(flight, id = flight.locked ?? flight.ships[0].id) {
@@ -118,7 +118,12 @@ test('only valid fixed-pool checkpoints resume and legacy word lists never enter
   assert.equal(pilot.settings.voice,77); assert.equal(pilot.flight,null);
   pilot.flight=orderedFlight();
   advance(pilot.flight,1);
-  fireLetter(pilot.flight,WORDS[pilot.flight.ships[1].id][0]); savePilot(pilot);
+  const id=pilot.flight.ships[1].id;
+  assert.equal(lockTarget(pilot.flight,id),true);
+  assert.equal(pilot.flight.prefix,'');
+  savePilot(pilot);
+  assert.deepEqual(loadPilot().flight,pilot.flight);
+  fireLetter(pilot.flight,WORDS[id][0]); savePilot(pilot);
   assert.deepEqual(loadPilot().flight,pilot.flight);
   const key='spelling-attack.orbital.v1';
   const invalid=change=>{
