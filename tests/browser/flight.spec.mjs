@@ -142,7 +142,7 @@ test('starting ships speak in turn with their letters hidden until the player ty
   expect(errors).toEqual([]);
 });
 
-test('Tab cycles spoken cues and Enter locks the highlighted ship without firing',async({page},info)=>{
+test('Space or Tab interrupts and cycles spoken cues, and Enter locks the highlighted ship',async({page},info)=>{
   await controlledVoice(page); await page.goto('./'); await launch(page);
   const flight=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)).flight,key);
   const words=flight.ships.map(({id})=>WORDS[id]);
@@ -152,7 +152,7 @@ test('Tab cycles spoken cues and Enter locks the highlighted ship without firing
 
   for (let step=1;step<=words.length;step++) {
     const index=step%words.length;
-    await page.keyboard.press('Tab');
+    await page.keyboard.press(step===1?'Tab':'Space');
     await expect(answer).toBeFocused();
     await expectSpeaker(page,index,words[index]);
     await expect(locked).toHaveCount(0);
@@ -166,7 +166,7 @@ test('Tab cycles spoken cues and Enter locks the highlighted ship without firing
   await expectSlots(locked,first,first[0]);
   await expect(answer).toHaveValue(first[0]);
 
-  await page.keyboard.press('Tab');
+  await page.keyboard.press('Space');
   await expectSpeaker(page,1,second);
   await expectSlots(locked,first,first[0]);
   await page.evaluate(()=>window.testVoice.finish());
@@ -197,7 +197,7 @@ test('a queued replay waits for the speaker, freezes approach, and resumes safel
   const replay=page.getByRole('button',{name:'Hear word again'});
   await expectSpeaker(page,0,first);
   await pressStarter(page,word); await expect(replay).toBeEnabled();
-  await answer.press('Space'); await expect(replay).toBeDisabled();
+  await replay.click(); await expect(replay).toBeDisabled();
   await expectSpeaker(page,0,first);
   const approaching=await page.locator('#range-fill').getAttribute('style');
   await expect.poll(()=>page.locator('#range-fill').getAttribute('style')).not.toBe(approaching);

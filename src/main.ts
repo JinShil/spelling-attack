@@ -46,9 +46,9 @@ app.innerHTML = `
           <div class="spelling-input"><div id="slots" aria-hidden="true" class="slots"></div>
             <input id="answer" type="text" inputmode="text" enterkeyhint="go" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Your spelling" aria-describedby="letter-count" maxlength="32"></div>
           <span id="letter-count" hidden></span></div>
-        <button type="button" data-action="replay" class="replay" aria-label="Hear word again" title="Hear word again (Space)">${icon('repeat')}<span>Replay</span></button>
+        <button type="button" data-action="replay" class="replay" aria-label="Hear word again" title="Hear word again">${icon('repeat')}<span>Replay</span></button>
       </div>
-      <div class="flight-foot"><span id="feedback" role="status"></span><span class="shortcuts"><kbd>TAB</kbd> Next <i></i> <kbd>ENTER</kbd> Lock <i></i> <kbd>SPACE</kbd> Replay <i></i> <kbd>ESC</kbd> Pause</span></div>
+      <div class="flight-foot"><span id="feedback" role="status"></span><span class="shortcuts"><kbd>SPACE</kbd> / <kbd>TAB</kbd> Next <i></i> <kbd>ENTER</kbd> Lock <i></i> <kbd>ESC</kbd> Pause</span></div>
     </div>
   </section>
   <div class="dialog-back" id="back" hidden><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" tabindex="-1" id="dialog"></section></div>
@@ -357,8 +357,8 @@ function dialogHTML(name: Dialog) {
   const close=`<button class="dialog-close square" data-action="close" type="button" aria-label="Close">${icon('close')}</button>`;
   const head=(title: string,glyph: string)=>`<div class="dialog-mark">${icon(glyph)}</div><h2 id="dialog-title">${title}</h2>`;
   if (name==='help') return close+head('How to play','cross')+`<ol class="steps">
-    <li>${icon('sound')}<div><b>Listen for the highlighted ship.</b><p>Ships say their words one at a time. Type the first letter you hear or press Enter to lock onto the highlighted ship. Tab plays the next word.</p></div></li>
-    <li>${icon('keyboard')}<div><b>Type to fire.</b><p>Each correct letter fires a laser. The final letter destroys the ship. Press Space or Replay to hear the target’s word again.</p></div></li>
+    <li>${icon('sound')}<div><b>Listen for the highlighted ship.</b><p>Space or Tab interrupts the current word and plays the next ship’s word. Type the first letter you hear or press Enter to lock onto the highlighted ship.</p></div></li>
+    <li>${icon('keyboard')}<div><b>Type to fire.</b><p>Each correct letter fires a laser. The final letter destroys the ship. Use Replay to hear the target’s word again.</p></div></li>
     <li>${icon('shield')}<div><b>Protect your shields.</b><p>Clear all 20 words before three ships reach you. A missed ship returns for another pass.</p></div></li></ol>`+action('close','Got it','arrow','launch');
   if (name==='settings') return close+head('Settings','settings')+
     `<label class="slider">Voice volume <output id="voice-value">${pilot.settings.voice}%</output><input data-volume="voice" type="range" min="15" max="100" value="${pilot.settings.voice}"></label>
@@ -456,12 +456,10 @@ document.addEventListener('keydown',e=>{
     else if (flight) { e.preventDefault(); openDialog('pause'); }
   } else if (flight && !modal && !e.altKey && !e.ctrlKey && !e.metaKey) {
     const flyingControls=document.activeElement===input || document.activeElement===document.body;
-    if (flyingControls && e.key==='Tab' && !e.shiftKey) {
+    if (flyingControls && (e.key===' ' || (e.key==='Tab' && !e.shiftKey))) {
       e.preventDefault(); if (!e.repeat) cycleShips();
     } else if (flyingControls && e.key==='Enter') {
       e.preventDefault(); if (!e.repeat) targetRadioShip();
-    } else if (flyingControls && e.key===' ') {
-      e.preventDefault(); if (!e.repeat) replay();
     } else if (/^[a-z]$/i.test(e.key) && document.activeElement!==input) {
       e.preventDefault(); inputFocus(); acceptText(flight.prefix+e.key,false);
     }
