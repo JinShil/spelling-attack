@@ -72,6 +72,7 @@ let radioShip: Ship | null = null;
 let browsingShips = false;
 let interruptedCue: Cue | null = null;
 let queuedReplay: Ship | null = null;
+let announceClosest = false;
 // A ship that returns after a collision has a fresh approach and cue.
 const heardShips = new Set<Ship>();
 const cueGap = 350;
@@ -189,6 +190,14 @@ function speak(ship: Ship, replay: boolean) {
   });
 }
 
+function closestShip(currentFlight: Flight) {
+  let closest: Ship | undefined;
+  for (const ship of currentFlight.ships) {
+    if (!closest || ship.progress>closest.progress) closest=ship;
+  }
+  return closest;
+}
+
 function playNextCue(now=performance.now()) {
   if (!flight || modal || document.hidden || transmission || !isFlying(flight)) return;
   const interrupted=interruptedCue;
@@ -203,7 +212,14 @@ function playNextCue(now=performance.now()) {
     speak(requestedShip,true);
     return;
   }
-  if (browsingShips || now<nextCueAt) return;
+  if (now<nextCueAt) return;
+  if (announceClosest) {
+    announceClosest=false;
+    const ship=closestShip(flight);
+    if (ship) speak(ship,false);
+    return;
+  }
+  if (browsingShips) return;
   const locked=flight.locked;
   const ship=flight.ships.find(ship=>ship.id===locked && !heardShips.has(ship)) ??
     flight.ships.find(ship=>!heardShips.has(ship));
@@ -232,7 +248,7 @@ function launch(resume=false) {
 function startFlight(currentFlight: Flight) {
   dismiss(false);
   radioShip=null; browsingShips=false; interruptedCue=null; queuedReplay=null; heardShips.clear();
-  nextCueAt=0; toastUntil=0; clearSpeech();
+  announceClosest=false; nextCueAt=0; toastUntil=0; clearSpeech();
   scene.reset(); get('console').classList.remove('miss');
   setView(true); lastFrame=performance.now();
   if (currentFlight.locked===null) showSelection();
@@ -262,13 +278,14 @@ function checkpoint(currentFlight: Flight) {
   store();
 }
 function endApproach(label: string, message: string) {
-  radioShip=null; browsingShips=false;
+  radioShip=null; browsingShips=false; announceClosest=false;
   clearSpeech(); endDelay=.36; toastUntil=0;
   status(label,message);
 }
 function afterTarget(currentFlight: Flight, previousWave: number) {
   if (isFlying(currentFlight)) {
     dropDepartedCues(currentFlight);
+    announceClosest=closestShip(currentFlight)!==transmission?.ship;
     showSelection();
     toast('Target cleared!');
     if (!practice && wave(currentFlight)>previousWave) {
@@ -323,6 +340,7 @@ function replay() {
   const ship=flight.ships.find(ship=>ship.id===locked);
   if (!ship) return;
   readyAudio(); inputFocus();
+  announceClosest=false;
   queuedReplay=ship;
   updateRadioControls();
   playNextCue();
@@ -335,6 +353,7 @@ function cycleShips() {
   const next=ships[(index+1)%ships.length];
   if (!next) return;
   browsingShips=true;
+  announceClosest=false;
   queuedReplay=null;
   readyAudio(); inputFocus();
   if (transmission?.ship!==next) {

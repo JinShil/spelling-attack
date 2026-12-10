@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { createServer, get } from 'node:http';
-import { WORDS } from '../../src/game.ts';
+import { WORDS, createFlight } from '../../src/game.ts';
 
 const key = 'spelling-attack.orbital.v1';
 test.beforeEach(async({page})=>{
@@ -146,6 +146,32 @@ test('starting ships speak in turn with their letters hidden until the player ty
   await expectSlots(slots,next,next[0]); await expectSlots(ship,next,next[0]);
   expect(await page.evaluate(()=>window.testVoice.maximum)).toBe(1);
   expect(errors).toEqual([]);
+});
+
+test('destroying a ship gives the next transmission to the closest remaining ship',async({page})=>{
+  const flight=createFlight('cadet',WORDS.map((_,id)=>id));
+  const [first,target,closest]=flight.ships;
+  closest.progress=.45;
+  await controlledVoice(page);
+  await page.addInitScript(({storageKey,flight})=>{
+    localStorage.setItem(storageKey,JSON.stringify({flight}));
+  },{storageKey:key,flight});
+  await page.goto('./');
+  await page.getByRole('button',{name:'Resume mission'}).click();
+  for (const [index,ship] of flight.ships.entries()) {
+    await expectSpeaker(page,index,WORDS[ship.id]);
+    await page.evaluate(()=>window.testVoice.finish());
+  }
+  await expect(speakingShip(page)).toHaveCount(0);
+
+  await page.keyboard.press('Space');
+  await expectSpeaker(page,0,WORDS[first.id]);
+  await page.locator('#answer').fill(WORDS[target.id]);
+  await expect(page.locator('#clears')).toHaveText('1 / 20 cleared');
+  await expectSpeaker(page,0,WORDS[first.id]);
+  await page.evaluate(()=>window.testVoice.finish());
+  await expectSpeaker(page,1,WORDS[closest.id]);
+  expect(await page.evaluate(()=>window.testVoice.maximum)).toBe(1);
 });
 
 test('Space or Tab interrupts and cycles spoken cues, and Enter locks the highlighted ship',async({page},info)=>{
