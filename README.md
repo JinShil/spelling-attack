@@ -41,12 +41,12 @@ The Barlow font license is in `public/fonts/` and the artwork credits are in `pu
 
 ### Recording a word list
 
-When you edit `WORDS` in `src/game.ts`, run the generator from the project root with Python 3.12 and `OPENAI_API_KEY` set in your shell. It creates a single 24 kHz mono PCM WAV for each new word using GPT-Audio-1.5’s Cedar voice. [Voice credits](public/voice/CREDITS.txt)
+When you edit `WORDS` in `src/game.ts`, run the generator from the project root with the .NET 10 SDK or later and `OPENAI_API_KEY` set in your shell. It creates a single 24 kHz mono PCM WAV for each new word using GPT-Audio-1.5’s Cedar voice. [Voice credits](public/voice/CREDITS.txt)
 
 ```sh
-python scripts/generate-voice.py
+dotnet scripts/generate-voice.cs
 ```
 
-Pass words such as `nest pen` to record them again, or use `--replace` to record the full list again. Review the recordings, remove WAVs for retired words, and commit the clips in `public/voice/` with the vocabulary change. When replacing existing clips, increment the URL revision in `src/audio.ts`.
+Use `dotnet scripts/generate-voice.cs -- nest pen` to record those words again, or `dotnet scripts/generate-voice.cs -- --replace` to record the full list again. Review the recordings, remove WAVs for retired words, and commit the clips in `public/voice/` with the vocabulary change. When replacing existing clips, increment the URL revision in `src/audio.ts`.
 
 The website build publishes the committed WAVs. The API key is used by the authoring command.
