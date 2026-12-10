@@ -138,13 +138,14 @@ static class VoiceGenerator
 
     private static async Task<byte[]> RenderWordAsync(HttpClient client, string word)
     {
+        var directions = word == "cup" ? Prompt + " Use the short u vowel /ʌ/, as in 'up'." : Prompt;
         var payload = new JsonObject
         {
             ["model"] = "gpt-audio-1.5",
             ["modalities"] = new JsonArray("text", "audio"),
             ["audio"] = new JsonObject { ["voice"] = "cedar", ["format"] = "wav" },
             ["messages"] = new JsonArray(
-                new JsonObject { ["role"] = "system", ["content"] = Prompt },
+                new JsonObject { ["role"] = "system", ["content"] = directions },
                 new JsonObject { ["role"] = "user", ["content"] = word }),
             ["max_completion_tokens"] = 200,
             ["store"] = false,
