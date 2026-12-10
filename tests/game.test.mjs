@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { WORDS, WAVE_SIZE, PACES, breach, cleared, cueFor, fireLetter, formation, isFlying, newFlight, target, timeLimit, wave } from '../src/game.ts';
+import { WORDS, WAVE_SIZE, PACES, breach, cleared, fireLetter, formation, isFlying, newFlight, target, timeLimit, wave } from '../src/game.ts';
 import { loadPilot, savePilot } from '../src/save.ts';
 
 function spell(flight) {
@@ -20,8 +20,6 @@ test('every flight shuffles the same twenty simple words exactly once',()=>{
   assert.notDeepEqual(a.pending,b.pending);
   assert.deepEqual([...a.pending].sort((x,y)=>x-y),WORDS.map((_,i)=>i));
   assert.ok(formation(a).length>1);
-  assert.match(cueFor(WORDS.indexOf('sun')),/sky/i);
-  assert.equal(cueFor(WORDS.indexOf('nest')),'Nest. A bird builds a nest.');
 });
 
 test('every mission word ships with its own lossless recording',()=>{

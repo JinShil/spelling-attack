@@ -28,14 +28,6 @@ export function cleared(flight: Flight) { return WORDS.length - flight.pending.l
 export function wave(flight: Flight) { return Math.min(WAVE_COUNT, 1 + Math.floor(cleared(flight) / WAVE_SIZE)); }
 export function target(flight: Flight) { return WORDS[flight.pending[0]]; }
 export function isFlying(flight: Flight) { return flight.shields > 0 && flight.pending.length > 0; }
-export function cueFor(id: number) {
-  const word = WORDS[id];
-  if (word === 'sun') return 'Sun. The sun lights the sky.';
-  if (word === 'nest') return 'Nest. A bird builds a nest.';
-  if (word === 'pen') return 'Pen. Write with a pen.';
-  return word;
-}
-
 export function timeLimit(flight: Flight) {
   const length = target(flight)?.length ?? 3;
   const seconds = { cadet: 19, pilot: 13, ace: 8.5 }[flight.pace];

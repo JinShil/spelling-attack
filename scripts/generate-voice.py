@@ -16,9 +16,16 @@ TAKE_SEEDS = {
     "bed": 378, "bird": 378, "cat": 378, "cup": 378,
     "duck": 2019, "hat": 16, "lamp": 812, "map": 16,
 }
+# Each cutoff preserves the original pronunciation and ends in the silence
+# before the next sentence.
+FIRST_WORD_TAKES = {
+    "nest": ("Nest. A bird builds a nest.", 1.00),
+    "pen": ("Pen. Write with a pen.", 0.90),
+    "sun": ("Sun. The sun lights the sky.", 1.15),
+}
 
 
-def match_volume(path):
+def match_volume(path, end_seconds=None):
     with wave.open(str(path), "rb") as recording:
         params = recording.getparams()
         if (params.nchannels, params.sampwidth, params.framerate) != (1, 2, 24000):
@@ -30,6 +37,8 @@ def match_volume(path):
     rms = math.sqrt(sum(sample * sample for sample in samples) / len(samples))
     # Use one gain per recording to even out playback volume and leave peak headroom.
     gain = min(3100 / rms, 27800 / peak)
+    if end_seconds is not None:
+        samples = samples[:round(end_seconds * params.framerate)]
     leveled = struct.pack(f"<{len(samples)}h", *(round(sample * gain) for sample in samples))
     with wave.open(str(path), "wb") as recording:
         recording.setparams(params)
@@ -45,8 +54,7 @@ def main():
         parser.error(f"Model file does not exist: {args.model}")
     manifest = subprocess.check_output(
         ["node", "--experimental-strip-types", "--input-type=module", "-e",
-         "import { WORDS, cueFor } from './src/game.ts'; "
-         "console.log(JSON.stringify(WORDS.map((word, id) => [word, cueFor(id)])));"],
+         "import { WORDS } from './src/game.ts'; console.log(JSON.stringify(WORDS));"],
         cwd=ROOT, text=True,
     )
     output = ROOT / "public" / "voice"
@@ -55,10 +63,8 @@ def main():
     with TemporaryDirectory(dir=ROOT) as staging:
         staging = Path(staging)
         clips = []
-        for word, cue in json.loads(manifest):
-            text = cue[0].upper() + cue[1:]
-            if not text.endswith((".", "!", "?")):
-                text += "."
+        for word in json.loads(manifest):
+            text, end_seconds = FIRST_WORD_TAKES.get(word, (word.capitalize() + ".", None))
             path = staging / f"{word}.wav"
             subprocess.run(
                 [args.speech, "tts", str(args.model), "--device", "cpu", "--threads", threads,
@@ -66,7 +72,7 @@ def main():
                  "--temperature", "0.65", "-o", str(path), text],
                 check=True,
             )
-            match_volume(path)
+            match_volume(path, end_seconds)
             clips.append(path)
         for clip in clips:
             clip.replace(output / clip.name)

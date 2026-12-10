@@ -41,7 +41,7 @@ The Barlow font license is in `public/fonts/` and the artwork credits are in `pu
 
 ### Regenerating the voice recordings
 
-The clips use Qwen3-TTS’s American male Aiden voice. The text comes from `cueFor` in `src/game.ts`, with short sentences for “sun,” “nest,” and “pen.” [Voice credits](public/voice/CREDITS.txt)
+Each clip contains a single word spoken in Qwen3-TTS’s American male Aiden voice. [Voice credits](public/voice/CREDITS.txt)
 
 To regenerate them, download the Q8_0 GGUF and put `speech` on your path or pass its location with `--speech`. Run the following from the project root. [Voice model](https://huggingface.co/sakasegawa/Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF) · [speech.cpp release](https://github.com/nyosegawa/speech.cpp/releases/tag/v0.15.0)
 

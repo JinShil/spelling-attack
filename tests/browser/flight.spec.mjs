@@ -53,7 +53,7 @@ async function observeRealRecordings(page) {
     };
   });
 }
-const wordHeard = page=>page.evaluate(()=>window.testVoice.calls.at(-1).match(/\/voice\/([a-z]+)\.wav$/)[1]);
+const wordHeard = page=>page.evaluate(()=>new URL(window.testVoice.calls.at(-1),location.href).pathname.match(/\/voice\/([a-z]+)\.wav$/)[1]);
 const ready = page=>expect(page.locator('#signal-label')).toHaveText('SIGNAL LOCKED');
 const launch = page=>page.getByRole('button',{name:'Launch mission'}).click();
 const expectSlots = (row, word, typed='') => expect(row.locator(':scope > span')).toHaveText(
@@ -194,7 +194,7 @@ test('a failed word recording pauses the flight and retry plays that same file f
   // Native WebKit media requests can bypass Playwright's route interception.
   // Serve a real HTTP failure, then forward the identical URL to the static preview.
   const server=createServer((request,response)=>{
-    if (/\/voice\/[a-z]+\.wav$/.test(request.url)) {
+    if (/\/voice\/[a-z]+\.wav(?:\?|$)/.test(request.url)) {
       attempts.push(request.url);
       if (!available) {
         response.writeHead(503,{'Cache-Control':'no-store'}).end();
