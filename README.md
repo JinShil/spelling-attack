@@ -41,11 +41,12 @@ The Barlow font license is in `public/fonts/` and the artwork credits are in `pu
 
 ### Regenerating the voice recordings
 
-Each clip contains a single word spoken in Qwen3-TTS’s American male Aiden voice. [Voice credits](public/voice/CREDITS.txt)
+Each clip contains a single word spoken in Qwen3-TTS’s American male Aiden voice. The generator uses Praat to give the cues a consistent, gently falling pitch. [Voice credits](public/voice/CREDITS.txt)
 
 To regenerate them, download the Q8_0 GGUF and put `speech` on your path or pass its location with `--speech`. Run the following from the project root. [Voice model](https://huggingface.co/sakasegawa/Qwen3-TTS-12Hz-0.6B-CustomVoice-GGUF) · [speech.cpp release](https://github.com/nyosegawa/speech.cpp/releases/tag/v0.15.0)
 
 ```sh
+python -m pip install praat-parselmouth==0.4.7
 python scripts/generate-voice.py path/to/Qwen3-TTS-12Hz-0.6B-CustomVoice-Q8_0.gguf
 ```
 

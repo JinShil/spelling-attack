@@ -7,8 +7,6 @@ export interface SoundSettings {
 }
 
 type Effect = 'shot' | 'wrong' | 'impact' | 'explode' | 'wave' | 'win';
-// Give the shortened recordings fresh URLs so browsers fetch the new files.
-const revisedCues = new Set<Word>(['nest', 'pen', 'sun']);
 
 export class GameAudio {
   // Reusing the same media element preserves playback permission across iOS turns.
@@ -94,8 +92,7 @@ export class GameAudio {
       radio.addEventListener('pause', paused);
       try {
         if (this.loadedWord !== word) {
-          const revision = revisedCues.has(word) ? '?v=2' : '';
-          radio.src = `${import.meta.env.BASE_URL}voice/${word}.wav${revision}`;
+          radio.src = `${import.meta.env.BASE_URL}voice/${word}.wav?v=3`;
           this.loadedWord = word;
         } else if (radio.error) {
           radio.load();

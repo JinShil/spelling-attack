@@ -2,7 +2,8 @@ Orbital Intercept voice recordings
 
 The word cues were generated offline with Qwen3-TTS-12Hz-0.6B-CustomVoice
 using Aiden, the model's American male voice. The clips were volume-matched
-and saved as uncompressed 24 kHz mono PCM WAVs.
+and given a consistent falling intonation with Praat overlap-add resynthesis.
+They are saved as uncompressed 24 kHz mono PCM WAVs.
 
 Qwen3-TTS model and voice descriptions
 https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice

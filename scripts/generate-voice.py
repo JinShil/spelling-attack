@@ -10,8 +10,13 @@ import subprocess
 from tempfile import TemporaryDirectory
 import wave
 
+import numpy as np
+from parselmouth import Sound
+from parselmouth.praat import call
+
 
 ROOT = Path(__file__).resolve().parents[1]
+PITCH_CENTER_HZ = 162.0
 TAKE_SEEDS = {
     "bed": 378, "bird": 378, "cat": 378, "cup": 378,
     "duck": 2019, "hat": 16, "lamp": 812, "map": 16,
@@ -45,6 +50,36 @@ def match_volume(path, end_seconds=None):
         recording.writeframes(leveled)
 
 
+def match_intonation(path: Path) -> None:
+    source = Sound(str(path))
+    manipulation = call(source, "To Manipulation", 0.01, 70, 420)
+    original = call(manipulation, "Extract pitch tier")
+    count = call(original, "Get number of points")
+    if count < 2:
+        raise ValueError(f"Could not measure the voice pitch in {path.name}")
+
+    start = call(original, "Get time from index", 1)
+    end = call(original, "Get time from index", count)
+    target = call("Create PitchTier", path.stem, source.xmin, source.xmax)
+    for index in range(1, count + 1):
+        time = call(original, "Get time from index", index)
+        pitch = call(original, "Get value at index", index)
+        progress = (time - start) / (end - start)
+        # A steady opening and a small fall, with some of the original pitch movement.
+        goal = 1.3 - 3.0 * progress**1.3
+        original_offset = 12 * math.log2(pitch / PITCH_CENTER_HZ)
+        shift = max(-9.5, min(9.5, 0.87 * (goal - original_offset)))
+        call(target, "Add point", time, pitch * 2 ** (shift / 12))
+
+    call([target, manipulation], "Replace pitch tier")
+    adjusted = call(manipulation, "Get resynthesis (overlap-add)")
+    adjusted.values[:] *= min(
+        np.linalg.norm(source.values) / np.linalg.norm(adjusted.values),
+        0.85 / np.abs(adjusted.values).max(),
+    )
+    adjusted.save(str(path), "WAV")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path, help="Path to the Qwen3-TTS 0.6B CustomVoice Q8_0 GGUF for speech.cpp")
@@ -73,6 +108,7 @@ def main():
                 check=True,
             )
             match_volume(path, end_seconds)
+            match_intonation(path)
             clips.append(path)
         for clip in clips:
             clip.replace(output / clip.name)
