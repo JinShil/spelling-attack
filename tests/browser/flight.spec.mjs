@@ -174,12 +174,13 @@ test('destroying a ship gives the next transmission to the closest remaining shi
   expect(await page.evaluate(()=>window.testVoice.maximum)).toBe(1);
 });
 
-test('Space or Tab interrupts and cycles spoken cues, and Enter locks the highlighted ship',async({page},info)=>{
+test('Space cycles while unlocked and replays the target, and Enter releases the lock',async({page},info)=>{
   await controlledVoice(page); await page.goto('./'); await launch(page);
   const flight=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)).flight,key);
   const words=flight.ships.map(({id})=>WORDS[id]);
   const [first,second]=words;
   const answer=page.locator('#answer'), slots=page.locator('#slots'), locked=page.locator('.ship-word.locked');
+  const lockedSpeaker=page.locator('.ship-word.locked.speaking');
   await expectSpeaker(page,0,first);
 
   for (let step=1;step<=words.length;step++) {
@@ -194,13 +195,34 @@ test('Space or Tab interrupts and cycles spoken cues, and Enter locks the highli
   await expectSlots(locked,first);
   await expectSlots(slots,first);
   await expect(answer).toHaveValue('');
-  await answer.press(first[0]); await page.keyboard.press('Enter');
+  await expect(page.locator('#space-label')).toHaveText('Replay');
+  await expect(page.locator('#enter-label')).toHaveText('Release');
+  await answer.press(first[0]);
   await expectSlots(locked,first,first[0]);
+  const calls=await page.evaluate(()=>window.testVoice.calls.length);
+  await page.keyboard.press('Space');
+  expect(await page.evaluate(()=>window.testVoice.calls.length)).toBe(calls+1);
+  expect(await wordHeard(page)).toBe(first);
+
+  await page.keyboard.press('Tab');
+  await expectSpeaker(page,1,second);
+  await expectSlots(locked,first,first[0]);
+  await page.keyboard.press('Space');
+  await expectSlots(lockedSpeaker,first,first[0]);
+  expect(await wordHeard(page)).toBe(first);
   await expect(answer).toHaveValue(first[0]);
+
+  await page.keyboard.press('Enter');
+  await selecting(page);
+  await expect(locked).toHaveCount(0);
+  await expect(answer).toHaveValue('');
+  await expect(page.locator('#space-label')).toHaveText('Next');
+  await expect(page.locator('#enter-label')).toHaveText('Lock');
+  const released=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)).flight,key);
+  expect(released).toMatchObject({locked:null,prefix:'',pending:flight.pending,score:0});
 
   await page.keyboard.press('Space');
   await expectSpeaker(page,1,second);
-  await expectSlots(locked,first,first[0]);
   await page.evaluate(()=>window.testVoice.finish());
   await expect(speakingShip(page)).toHaveCount(0);
   const cued=shipRow(page,1);

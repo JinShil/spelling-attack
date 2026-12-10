@@ -1,7 +1,7 @@
 import './style.css';
 import { GameAudio } from './audio';
 import { WORDS, PACES, WAVE_COUNT, MAX_SHIELDS, advance, cleared, createFlight, fireLetter, isFlying,
-  lockTarget, newFlight, timeLimit, wave, type Flight, type Pace, type Ship } from './game';
+  lockTarget, newFlight, timeLimit, unlockTarget, wave, type Flight, type Pace, type Ship } from './game';
 import { loadPilot, savePilot } from './save';
 import { SpaceScene } from './scene';
 import { action, icon, showLetterSlots } from './ui';
@@ -48,7 +48,7 @@ app.innerHTML = `
           <span id="letter-count" hidden></span></div>
         <button type="button" data-action="replay" class="replay" aria-label="Hear word again" title="Hear word again">${icon('repeat')}<span>Replay</span></button>
       </div>
-      <div class="flight-foot"><span id="feedback" role="status"></span><span class="shortcuts"><kbd>SPACE</kbd> / <kbd>TAB</kbd> Next <i></i> <kbd>ENTER</kbd> Lock <i></i> <kbd>ESC</kbd> Pause</span></div>
+      <div class="flight-foot"><span id="feedback" role="status"></span><span class="shortcuts"><kbd>SPACE</kbd> <span id="space-label">Next</span> <i></i> <kbd>ENTER</kbd> <span id="enter-label">Lock</span> <i></i> <kbd>ESC</kbd> Pause</span></div>
     </div>
   </section>
   <div class="dialog-back" id="back" hidden><section class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" tabindex="-1" id="dialog"></section></div>
@@ -125,6 +125,9 @@ function showAnswer(length: number, typed: string, description = length + ' lett
 function status(label: string, feedback: string) {
   get('signal-label').textContent=label;
   get('feedback').textContent=feedback;
+  const locked=flight?.locked!=null;
+  get('space-label').textContent=locked?'Replay':'Next';
+  get('enter-label').textContent=locked?'Release':'Lock';
   updateRadioControls();
 }
 function toast(message: string) {
@@ -334,13 +337,19 @@ input.addEventListener('input',event=>{
   const e=event as InputEvent;
   if (!composing && !e.isComposing) acceptText(input.value,(e.inputType??'').startsWith('delete'));
 });
-function replay() {
-  if (!flight || modal || replayButton.disabled) return;
+function replay(mode: 'immediate' | 'queued' = 'queued') {
+  if (!flight || modal || !isFlying(flight) || (mode==='queued' && replayButton.disabled)) return;
   const locked=flight.locked;
   const ship=flight.ships.find(ship=>ship.id===locked);
   if (!ship) return;
   readyAudio(); inputFocus();
   announceClosest=false;
+  if (mode==='immediate') {
+    queuedReplay=null;
+    clearSpeech();
+    speak(ship,true);
+    return;
+  }
   queuedReplay=ship;
   updateRadioControls();
   playNextCue();
@@ -362,13 +371,19 @@ function cycleShips() {
   } else updateRadioControls();
 }
 
-function targetRadioShip() {
-  if (!flight || !radioShip || !lockTarget(flight,radioShip.id)) return;
-  if (queuedReplay?.id!==radioShip.id) queuedReplay=null;
-  browsingShips=false;
+function toggleTarget() {
+  if (!flight || !isFlying(flight)) return;
+  if (flight.locked!==null) {
+    unlockTarget(flight);
+    queuedReplay=null;
+    showSelection();
+  } else {
+    if (!radioShip || !lockTarget(flight,radioShip.id)) return;
+    browsingShips=false;
+    showAnswer(WORDS[radioShip.id].length,flight.prefix);
+    status('TARGET LOCKED',spellHint);
+  }
   toastUntil=0;
-  showAnswer(WORDS[radioShip.id].length,flight.prefix);
-  status('TARGET LOCKED',spellHint);
   inputFocus(); checkpoint(flight);
 }
 
@@ -376,8 +391,8 @@ function dialogHTML(name: Dialog) {
   const close=`<button class="dialog-close square" data-action="close" type="button" aria-label="Close">${icon('close')}</button>`;
   const head=(title: string,glyph: string)=>`<div class="dialog-mark">${icon(glyph)}</div><h2 id="dialog-title">${title}</h2>`;
   if (name==='help') return close+head('How to play','cross')+`<ol class="steps">
-    <li>${icon('sound')}<div><b>Listen for the highlighted ship.</b><p>Space or Tab interrupts the current word and plays the next ship’s word. Type the first letter you hear or press Enter to lock onto the highlighted ship.</p></div></li>
-    <li>${icon('keyboard')}<div><b>Type to fire.</b><p>Each correct letter fires a laser. The final letter destroys the ship. Use Replay to hear the target’s word again.</p></div></li>
+    <li>${icon('sound')}<div><b>Listen for the highlighted ship.</b><p>Tab plays the next ship’s word. Space also cycles ships when you’re unlocked. Type a word’s first letter or press Enter to lock on.</p></div></li>
+    <li>${icon('keyboard')}<div><b>Type to fire.</b><p>Each correct letter fires a laser. The final letter destroys the ship. While locked on, Space repeats the target’s word and Enter releases it.</p></div></li>
     <li>${icon('shield')}<div><b>Protect your shields.</b><p>Clear all 20 words before three ships reach you. A missed ship returns for another pass.</p></div></li></ol>`+action('close','Got it','arrow','launch');
   if (name==='settings') return close+head('Settings','settings')+
     `<label class="slider">Voice volume <output id="voice-value">${pilot.settings.voice}%</output><input data-volume="voice" type="range" min="15" max="100" value="${pilot.settings.voice}"></label>
@@ -476,9 +491,12 @@ document.addEventListener('keydown',e=>{
   } else if (flight && !modal && !e.altKey && !e.ctrlKey && !e.metaKey) {
     const flyingControls=document.activeElement===input || document.activeElement===document.body;
     if (flyingControls && (e.key===' ' || (e.key==='Tab' && !e.shiftKey))) {
-      e.preventDefault(); if (!e.repeat) cycleShips();
+      e.preventDefault();
+      if (e.repeat) return;
+      if (e.key===' ' && flight.locked!==null) replay('immediate');
+      else cycleShips();
     } else if (flyingControls && e.key==='Enter') {
-      e.preventDefault(); if (!e.repeat) targetRadioShip();
+      e.preventDefault(); if (!e.repeat) toggleTarget();
     } else if (/^[a-z]$/i.test(e.key) && document.activeElement!==input) {
       e.preventDefault(); inputFocus(); acceptText(flight.prefix+e.key,false);
     }

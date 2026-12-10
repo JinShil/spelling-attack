@@ -83,11 +83,7 @@ function markMiss(flight: Flight, id: number | null) {
 
 function removeShip(flight: Flight, id: number) {
   flight.ships = flight.ships.filter(ship => ship.id !== id);
-  if (flight.locked === id) {
-    flight.locked = null;
-    flight.prefix = '';
-    flight.clean = true;
-  }
+  if (flight.locked === id) unlockTarget(flight);
 }
 
 export type Shot =
@@ -103,6 +99,12 @@ export function lockTarget(flight: Flight, id: number): boolean {
     flight.clean = true;
   }
   return true;
+}
+
+export function unlockTarget(flight: Flight) {
+  flight.locked = null;
+  flight.prefix = '';
+  flight.clean = true;
 }
 
 export function fireLetter(flight: Flight, letter: string): Shot {
