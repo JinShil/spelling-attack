@@ -160,8 +160,18 @@ internal sealed class SpaceScene
         }
         turnTime = reduced || target is not null && target == restoredLock ? TurnSeconds : Math.Min(TurnSeconds, turnTime + dt);
         restoredLock = null;
-        var t = (float)(turnTime / TurnSeconds);
-        heading = t == 1 ? desired : Vector3.Normalize(Vector3.Lerp(turnFrom, desired, t * t * (3 - 2 * t)));
+        if (turnTime == TurnSeconds) heading = desired;
+        else
+        {
+            // The quintic blend has zero slope and curvature at both ends.
+            var t = turnTime / TurnSeconds;
+            var progress = (float)(t * t * t * (t * (6 * t - 15) + 10));
+            // Interpolate the shortest rotation so progress controls the angle of the turn.
+            var rotation = Quaternion.Normalize(new Quaternion(Vector3.Cross(turnFrom, desired),
+                1 + Vector3.Dot(turnFrom, desired)));
+            var turn = Quaternion.Slerp(Quaternion.Identity, rotation, progress);
+            heading = Vector3.Normalize(Vector3.Transform(turnFrom, turn));
+        }
         Camera = new(viewport.Width, viewport.Height, heading);
         if (!reduced && blasts.FindLast(blast => blast.Score is null) is { } collision)
         {
