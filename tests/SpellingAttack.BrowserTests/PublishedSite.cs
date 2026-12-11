@@ -3,6 +3,7 @@ using System.Net;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.Logging;
 using Microsoft.Playwright;
 using Xunit;
@@ -45,7 +46,9 @@ public sealed class PublishedSite : IAsyncLifetime
                 await next(context);
             });
             site.UseDefaultFiles();
-            site.UseStaticFiles();
+            var types = new FileExtensionContentTypeProvider();
+            types.Mappings[".glb"] = "model/gltf-binary";
+            site.UseStaticFiles(new StaticFileOptions { ContentTypeProvider = types });
         });
         await app.StartAsync();
         Url = app.Urls.Single() + "/spelling-attack/";

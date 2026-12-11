@@ -7,6 +7,7 @@ namespace SpellingAttack.Graphics;
 
 internal static class Models
 {
+    internal const int ForedeckId = 8, GunId = 9;
     private const int Alloy = 0xd8e1df, Ceramic = 0xf3eee1, Shadow = 0x222c3a, Graphite = 0x384457;
     private const int Steel = 0x708593, Orange = 0xf36925, Amber = 0xffad54;
     private const int Obsidian = 0x28263d, Plum = 0x493853, Violet = 0x7766a2, Lavender = 0xb4a3cb;
@@ -229,6 +230,24 @@ internal static class Models
         }
         Lens(mesh, 0, .02, .995, .272, .188, 1, Plum, Flare, Hot);
         Gem(mesh, .33, .255, .35, .311, Flare, 0xe95850);
+        return mesh;
+    }
+
+    public static Mesh Foredeck()
+    {
+        var mesh = new Mesh();
+        Hull(mesh, 0, [(-.75,.64,-.28,.18), (-.32,.48,-.25,.15), (.37,.29,-.15,.08), (.75,.10,-.08,.012)],
+            [Shadow, Steel, Alloy, Ceramic], Graphite);
+        mesh.Decal([V(-.055,.165,-.45), V(.055,.165,-.45), V(.023,.052,.52), V(-.023,.052,.52)], Orange);
+        return mesh;
+    }
+
+    public static Mesh Gun()
+    {
+        var mesh = new Mesh();
+        Hull(mesh, 0, [(-.75,.27,-.20,.14), (-.45,.25,-.18,.22), (.02,.19,-.15,.12), (.28,.14,-.10,.10),
+            (.64,.11,-.08,.08), (.75,.105,-.08,.08)], [Shadow, Graphite, Steel, Alloy], Graphite);
+        Lens(mesh, 0, 0, .71, .08, .065, 1, Graphite, Ion, Frost);
         return mesh;
     }
 

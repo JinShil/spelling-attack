@@ -1,5 +1,23 @@
 Orbital Intercept artwork
 
-orbit.webp is an original space backdrop generated with ImageGen for this game. The brief called for a deep navy star field, a rocky crescent planet at the upper right, a warm sunlit rim and a faint violet dust cloud.
+Spacecraft
 
-The Kestrel interceptor, raiders and asteroids are original polygon models defined in src/SpellingAttack/Graphics/Models.cs. Their lighting, flight paths, engine trails, targeting marks and laser effects are rendered live. interceptor.svg is the game's flight insignia.
+The Kestrel, Striker, Manta and Bulwark use adapted models and textures from Pioneer. Copyright © 2008–2026 Pioneer Developers and contributing artists. The four GLBs in fleet/ are distributed under Creative Commons Attribution-ShareAlike 3.0 Unported. The license is included in fleet/CC-BY-SA-3.0.txt.
+https://creativecommons.org/licenses/by-sa/3.0/
+
+Kestrel — Kanara by Szilárd Bálint (Nozmajner), with contributions from the Pioneer team.
+Striker — Sinonatrix by Szilárd Bálint (Nozmajner), following the earlier design by Torham 2234.
+Manta — Wave / Heavy Hypersonic Fighter by stringue, with Pioneer integration and optimization by Paul B Mahol.
+Bulwark — Skipjack by Szilárd Bálint (Nozmajner) and the Pioneer team.
+
+The source revision is f47103a1a87e387786a6238aeb5e5cff99e94e41. Adaptations include static flight poses, centered hulls, lower-detail meshes for distant ships, reduced texture sizes, repainted hull markings, converted surface and emission maps, and a cropped Kanara foredeck with paired cannons and pilot-facing breech housings.
+https://github.com/pioneerspacesim/pioneer/tree/f47103a1a87e387786a6238aeb5e5cff99e94e41/data/models/ships
+https://github.com/pioneerspacesim/pioneer/blob/f47103a1a87e387786a6238aeb5e5cff99e94e41/AUTHORS.txt
+
+Orbital scenery
+
+mars.jpg, galaxy.jpg and rock.jpg use Solar System Scope's Mars, Stars and Milky Way, and Moon maps. The star map was resized and the lunar surface map resized and desaturated for the asteroids. The maps are distributed under Creative Commons Attribution 4.0 International.
+https://www.solarsystemscope.com/textures/
+https://creativecommons.org/licenses/by/4.0/
+
+orbit.webp is the game's original ImageGen artwork. It supplies the hangar backdrop and the nebula seen beyond the planet in flight. interceptor.svg is the original flight insignia. The Canvas fallback uses the game's original simplified meshes.

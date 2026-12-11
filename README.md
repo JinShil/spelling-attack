@@ -1,6 +1,6 @@
 # Orbital Intercept
 
-Orbital Intercept is a browser-based 3D spelling arcade game. Launch the Kestrel and listen as the incoming ships take turns speaking. Press Enter to lock onto the highlighted ship or type its first letter. Each correct letter fires a laser, and the last letter destroys the target.
+Orbital Intercept is a first-person 3D spelling arcade game. Launch the Kestrel and listen as the incoming ships take turns speaking. Press Enter to lock onto the highlighted ship or type its first letter. The cockpit turns to keep that ship in the center of the gunsight. Each correct letter fires a laser, and the last letter destroys the target.
 
 [Play Spelling Attack on GitHub Pages](https://jinshil.github.io/spelling-attack/)
 
@@ -16,7 +16,9 @@ Orbital Intercept is a browser-based 3D spelling arcade game. Launch the Kestrel
 
 ## Development
 
-To debug in Visual Studio Code, open the repository root, install the recommended C# Dev Kit extension, and press **F5** with **Debug Spelling Attack** selected. To try a C# breakpoint, set one inside `Flight.NewMission` in `src/SpellingAttack.Core/Flight.cs`, then click **Launch mission** in the browser.
+In Visual Studio Code, open the repository root and install the recommended C# Dev Kit extension. **Run Spelling Attack in default browser** opens the game in your normal browser profile as soon as the development server is ready.
+
+For C# breakpoints, select **Debug Spelling Attack** and press **F5**. The `chrome` setting selects VS Code’s Chromium debugger. The launcher looks up your system’s default HTTP browser each time and opens it with a separate debugging profile. This works with Chromium-based defaults such as Brave. To try a breakpoint, set one inside `Flight.NewMission` in `src/SpellingAttack.Core/Flight.cs` and launch a new mission.
 
 Orbital Intercept runs entirely in the browser as a standalone Blazor WebAssembly app. From the repository root, start the development server with the .NET 10 SDK.
 
@@ -42,9 +44,13 @@ The browser tests publish the Release app, serve it under `/spelling-attack/`, a
 
 ## Implementation
 
-The C# flight rules, vocabulary and checkpoint reader live in `src/SpellingAttack.Core/`. The reader accepts existing browser saves, including older checkpoints that tracked only the lead ship. The Blazor UI, radio scheduling, procedural meshes, camera, lighting and effects live in `src/SpellingAttack/`.
+The C# flight rules, vocabulary and checkpoint reader live in `src/SpellingAttack.Core/`. The reader accepts existing browser saves, including older checkpoints that tracked only the lead ship. The Blazor flight view computes the ships’ world positions, cockpit heading, gun mounts and HUD projections from the same scene. A lock turns the camera over 300 ms. Reduced motion aligns the view immediately.
 
-The game serves one 24 kHz mono PCM WAV per word. A single audio player handles announcements and replays. Ships keep approaching during announcements. A requested replay pauses the approach until the recording ends. WebGL draws the ships and asteroids. If its context is unavailable, C# projects, shades and depth-sorts the same triangles for Canvas. The two JavaScript modules in `wwwroot/` connect C# to browser drawing, audio, storage and input APIs.
+The game serves one 24 kHz mono PCM WAV per word. A single audio player handles announcements and replays. Ships keep approaching during announcements. A requested replay pauses the approach until the recording ends.
+
+Three.js renders four locally bundled Pioneer spacecraft, the orbiting scenery and the lasers in WebGL2. The Canvas renderer uses the same camera and simplified geometry during loading or graphics context loss. Ship models, textures and the renderer are included in the ordinary .NET publish output.
+
+To rebuild the optional art and renderer bundles, use `python scripts/graphics/prepare-fleet.py --blender "<path to Blender 4.0>"` with Pillow installed, then `npm ci --prefix scripts/graphics` and `npm run build --prefix scripts/graphics`. The model converter caches the pinned source assets under `artifacts/pioneer/`.
 
 The static assets include the Barlow license and artwork credits. [Font license](src/SpellingAttack/wwwroot/fonts/Barlow-OFL.txt) · [Artwork credits](src/SpellingAttack/wwwroot/art/CREDITS.txt)
 

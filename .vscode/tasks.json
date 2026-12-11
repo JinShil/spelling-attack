@@ -16,6 +16,23 @@
                 "kind": "build",
                 "isDefault": true
             }
+        },
+        {
+            "label": "build default-browser launcher",
+            "type": "process",
+            "command": "dotnet",
+            "args": [
+                "build",
+                "${workspaceFolder}/scripts/DebugBrowser.cs",
+                "--output",
+                "${workspaceFolder}/artifacts/debug-browser"
+            ],
+            "problemMatcher": "$msCompile"
+        },
+        {
+            "label": "prepare Spelling Attack debugger",
+            "dependsOn": ["build Spelling Attack", "build default-browser launcher"],
+            "problemMatcher": []
         }
     ]
 }

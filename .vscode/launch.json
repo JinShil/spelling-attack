@@ -5,21 +5,52 @@
             "name": "Blazor WebAssembly",
             "type": "blazorwasm",
             "request": "launch",
+            "browser": "chrome",
             "cwd": "${workspaceFolder}/src/SpellingAttack",
             "projectPath": "${workspaceFolder}/src/SpellingAttack/SpellingAttack.csproj",
             "webRoot": "${workspaceFolder}/src/SpellingAttack/wwwroot",
             "dotNetConfig": {
                 "args": ["run", "--no-build"]
             },
+            "browserConfig": {
+                "urlFilter": "about:blank",
+                "cleanUp": "onlyTab",
+                "runtimeExecutable": "${workspaceFolder}/artifacts/debug-browser/DebugBrowser",
+                "windows": {
+                    "runtimeExecutable": "${workspaceFolder}/artifacts/debug-browser/DebugBrowser.exe"
+                }
+            },
             "presentation": {
                 "hidden": true
+            }
+        },
+        {
+            "name": "Run Spelling Attack in default browser",
+            "type": "coreclr",
+            "request": "launch",
+            "preLaunchTask": "build Spelling Attack",
+            "program": "dotnet",
+            "args": ["run", "--no-build"],
+            "cwd": "${workspaceFolder}/src/SpellingAttack",
+            "console": "internalConsole",
+            "serverReadyAction": {
+                "action": "openExternally",
+                "pattern": "\\bNow listening on:\\s+(https?://\\S+)"
+            },
+            "presentation": {
+                "group": "game",
+                "order": 1
             }
         }
     ],
     "compounds": [
         {
             "name": "Debug Spelling Attack",
-            "preLaunchTask": "build Spelling Attack",
+            "preLaunchTask": "prepare Spelling Attack debugger",
+            "presentation": {
+                "group": "game",
+                "order": 2
+            },
             "configurations": ["Blazor WebAssembly"]
         }
     ]

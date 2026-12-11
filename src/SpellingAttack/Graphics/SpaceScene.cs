@@ -1,5 +1,4 @@
 using System.Numerics;
-using System.Text;
 using SpellingAttack.Core;
 using static SpellingAttack.Graphics.Models;
 
@@ -7,84 +6,137 @@ namespace SpellingAttack.Graphics;
 
 internal sealed class SpaceScene
 {
-    internal readonly record struct Label(Ship Ship, Vector2 Point, float Radius, string Typed, bool Locked, bool Radio, bool Speaking);
-    internal readonly record struct Exhaust(Vector2 Nozzle, Vector2 Tail, float Radius, string Path);
-    internal readonly record struct Line(Vector2 Start, Vector2 End, string Color, double Opacity, double Width);
+    internal readonly record struct Label(Ship Ship, Vector2 Point, float Radius, string Typed, bool Locked, bool Radio, bool Speaking)
+    {
+        public Vector2 Slots { get; init; } = new(Point.X, Point.Y + Radius * .74f + 4);
+        public bool Crowded { get; init; }
+    }
+    private readonly record struct Area(float Left, float Top, float Right, float Bottom)
+    {
+        public bool Overlaps(Area other) => Left < other.Right && Right > other.Left && Top < other.Bottom && Bottom > other.Top;
+    }
+    internal readonly record struct Trail(Vector3 From, Vector3 To, int Color, float Opacity, float Width);
     internal readonly record struct Explosion(Vector2 Center, double Radius, double Progress, long Score);
-    private sealed class Particle(Vector3 at, Vector3 velocity, double life, string color)
+    private sealed class Particle(Vector3 at, Vector3 velocity, double life, int color, float width = .037f)
     {
         public Vector3 At = at;
         public readonly Vector3 Velocity = velocity;
         public readonly double Duration = life;
         public double Life = life;
-        public readonly string Color = color;
+        public readonly int Color = color;
+        public readonly float Width = width;
     }
-    private sealed record Bolt(Vector3 From, Vector3 To) { public double Life = .22; }
+    private sealed class Bolt(Ship target, int barrel, Vector3 impact, Vector3? from)
+    {
+        public readonly Ship Target = target;
+        public readonly int Barrel = barrel;
+        public readonly Vector3 Impact = impact;
+        public Vector3? From = from;
+        public double Life = .22;
+    }
     private sealed record Ring(ModelPose Target, Ship Ship, long Score) { public double Life = .65; }
+    private sealed record Collision(ModelPose Hull, int Side) { public double Elapsed; }
 
-    private static readonly (double X, double Y)[] Lanes = [(.50, .38), (.20, .34), (.80, .34), (.34, .26), (.66, .26)];
-    private static readonly (double X, double Y, double Z, double Size)[] Rocks =
-        [(.94, .70, 21, 1), (.566, .31, 42, .6), (.492, .70, 22, .50), (.705, .72, 38, .36)];
-    private static readonly double[] NarrowX = [.96, .16, .125, .84], NarrowY = [.31, .14, .22, .30], FlightX = [.954, .76, .055, .2];
-    private static readonly Vector3[] Stars = Enumerable.Range(0, 96).Select(i =>
+    private static readonly (Vector3 Entry, Vector3 Impact, float Bank)[] Lanes = [
+        (V(.7, 3.2, 46), V(-.01, .05, 4.55), 0),
+        (V(-16, 4.1, 50), V(-.95, .10, 4.7), -.12f),
+        (V(16, 2.1, 50), V(.95, -.04, 4.7), .12f),
+        (V(-9.1, 10.5, 55), V(-.43, .48, 4.95), -.21f),
+        (V(9.1, 10.5, 55), V(.43, .48, 4.95), .21f)];
+    private static readonly (Vector3 At, float Size)[] Rocks = [
+        (V(-12, -2, 33), 1.45f), (V(11, 4.5, 42), 1.1f), (V(6.8, -3.2, 23), .69f),
+        (V(-6.8, 4.6, 51), 1.6f), (V(18, -1.2, 48), 2.3f), (V(-14, 1, 47), .81f)];
+    private static readonly Vector3[] Dust = Enumerable.Range(0, 72).Select(i =>
         V(Math.Cos(i * 2.399963) * (3 + i * 31 % 41), Math.Sin(i * 2.399963) * (3 + i * 17 % 27), i * 13.7 % 80)).ToArray();
-    private readonly StringBuilder[] starPaths = [new(), new(), new(), new()];
-    private readonly Dictionary<Ship, ModelPose> tracks = [];
+    internal static readonly Vector3 Planet = new(80, 50, 180);
+    internal const float PlanetRadius = 50;
+    private const double TurnSeconds = .3;
+    private const double CollisionSeconds = .86;
+
     private readonly List<Bolt> bolts = [];
     private readonly List<Particle> particles = [];
+    private readonly List<Collision> collisions = [];
+    private readonly List<Area> occupied = [];
+    private readonly ModelPose[] guns = new ModelPose[2];
     private Ring? ring;
-    private Ship? flashShip;
-    private ModelPose player;
-    private double age, flash, impact;
-    private int muzzle = 1;
+    private Ship? cameraTarget, restoredLock, flashShip;
+    private Vector3 heading = Vector3.UnitZ, turnFrom = Vector3.UnitZ, idleHeading = Vector3.UnitZ;
+    private double turnTime = TurnSeconds, flash;
+    private int muzzle;
 
     public Camera Camera { get; private set; }
+    public bool InFlight { get; private set; }
+    public bool HasCollision => collisions.Count > 0;
+    public double Age { get; private set; }
     public List<ModelPose> Objects { get; } = [];
     public List<Label> Labels { get; } = [];
+    public List<Trail> Trails { get; } = [];
     public Label? ClearedLabel { get; private set; }
-    public Exhaust[] Engines { get; } = new Exhaust[2];
-    public string[] StarPaths { get; } = new string[4];
-    public List<Line> Sparks { get; } = [];
     public Explosion? Blast { get; private set; }
     public double ShieldFlash { get; private set; }
 
-    public void Reset()
+    public void Reset(Flight? flight)
     {
-        tracks.Clear();
         particles.Clear();
         bolts.Clear();
+        collisions.Clear();
         Labels.Clear();
+        Trails.Clear();
         ClearedLabel = null;
+        Blast = null;
         ring = null;
-        flashShip = null;
-        impact = flash = 0;
+        cameraTarget = flashShip = null;
+        restoredLock = flight?.Ships.Find(s => s.Id == flight.Locked);
+        heading = turnFrom = idleHeading = Vector3.UnitZ;
+        turnTime = TurnSeconds;
+        ShieldFlash = flash = Age = 0;
+        muzzle = 0;
+        // Input can arrive between launch and the next animation frame.
+        if (flight is not null && Camera.Width > 0)
+            Update(new Camera(Camera.Width, Camera.Height), 0, flight, null, false, false);
     }
 
     public void Shoot(Ship ship)
     {
-        if (!tracks.TryGetValue(ship, out var target)) return;
-        muzzle = -muzzle;
-        bolts.Add(new(player.ToWorld(V(muzzle * .72, .04, -.15)), target.At));
+        var at = Raider(ship).At;
+        Vector3? from = guns[muzzle].Size > 0 ? MuzzlePosition(muzzle) : null;
+        bolts.Add(new(ship, muzzle, at, from));
+        muzzle = 1 - muzzle;
         flash = .16;
         flashShip = ship;
-        Burst(target.At, 6, 2.5, "#73edff");
+        Burst(at, 6, 2.5, 0x73edff);
     }
+
+    private Vector3 MuzzlePosition(int barrel) => guns[barrel].ToWorld(new(0, 0, .75f));
 
     public void Destroy(Ship ship, long points)
     {
-        if (!tracks.Remove(ship, out var target)) return;
-        Burst(target.At, 42, 6.5, "#ff8247");
-        Burst(target.At, 16, 5, "#73edff");
+        var target = Raider(ship);
+        idleHeading = Vector3.Normalize(target.At);
+        Burst(target.At, 38, 6.5, 0xff914d);
+        Burst(target.At, 15, 5, 0x96efff);
         ring = new(target, ship, points);
     }
 
     public void HitShield(Ship ship)
     {
-        impact = .55;
-        if (tracks.Remove(ship, out var target)) Burst(target.At, 26, 5, "#ff8247");
+        var hull = Raider(ship);
+        var side = ship.Lane == 0 ? ship.Id % 2 * 2 - 1 : Math.Sign(hull.At.X);
+        collisions.Add(new(hull, side));
+
+        var contact = hull.ToWorld(new(0, 0, 1.47f));
+        var random = Random.Shared;
+        for (var i = 0; i < 18; i++)
+        {
+            var angle = random.NextDouble() * Math.Tau;
+            var speed = 1.4 + random.NextDouble() * 3.2;
+            var velocity = V(Math.Cos(angle) * speed, Math.Sin(angle) * speed, .4 + random.NextDouble());
+            particles.Add(new(contact, velocity, .18 + random.NextDouble() * .34,
+                i % 3 == 0 ? 0xfff2bc : 0xff9956, .012f));
+        }
     }
 
-    private void Burst(Vector3 at, int count, double speed, string color)
+    private void Burst(Vector3 at, int count, double speed, int color)
     {
         var random = Random.Shared;
         for (var i = 0; i < count; i++)
@@ -95,139 +147,225 @@ internal sealed class SpaceScene
         }
     }
 
-    public void Update(Camera camera, double dt, Flight? flight, Ship? radio, bool speaking, bool reduced)
+    private ModelPose Raider(Ship ship)
     {
-        if (Camera != camera) tracks.Clear();
-        Camera = camera;
-        age += dt * (reduced ? .12 : 1);
+        var (entry, impact, bank) = Lanes[ship.Lane];
+        var at = Vector3.Lerp(entry, impact, (float)ship.Progress);
+        var forward = Vector3.Normalize(impact - entry);
+        var pitch = -MathF.Asin(forward.Y);
+        var yaw = MathF.Atan2(forward.X, forward.Z);
+        var basis = Matrix4x4.CreateRotationZ(bank) * Matrix4x4.CreateRotationX(pitch) * Matrix4x4.CreateRotationY(yaw);
+        return new(1 + ship.Id % 3, at, basis, 2.03f, flashShip == ship ? (float)(flash / .16) : 0);
+    }
+
+    private void Aim(Camera viewport, Ship? target, double dt, bool reduced)
+    {
+        var desired = target is null ? idleHeading : Vector3.Normalize(Raider(target).At);
+        if (target != cameraTarget)
+        {
+            cameraTarget = target;
+            if (target is not null) idleHeading = Vector3.UnitZ;
+            turnFrom = heading;
+            turnTime = 0;
+        }
+        turnTime = reduced || target is not null && target == restoredLock ? TurnSeconds : Math.Min(TurnSeconds, turnTime + dt);
+        restoredLock = null;
+        var t = (float)(turnTime / TurnSeconds);
+        heading = t == 1 ? desired : Vector3.Normalize(Vector3.Lerp(turnFrom, desired, t * t * (3 - 2 * t)));
+        Camera = new(viewport.Width, viewport.Height, heading);
+        if (!reduced && HasCollision)
+        {
+            var collision = collisions[^1];
+            var kick = (float)Math.Max(0, 1 - collision.Elapsed / .23);
+            var direction = Vector3.UnitY * .044f - Camera.Right * (.019f * collision.Side);
+            Camera = new(viewport.Width, viewport.Height, Vector3.Normalize(heading + direction * (kick * kick)));
+        }
+    }
+
+    public void Update(Camera viewport, double dt, Flight? flight, Ship? radio, bool speaking, bool reduced)
+    {
+        InFlight = flight is not null;
+        Age += dt * (reduced ? .12 : 1);
         Objects.Clear();
         Labels.Clear();
-        Starfield(flight is null);
-        Asteroids(flight is null);
+        Trails.Clear();
+        Aim(viewport, flight?.Ships.Find(s => s.Id == flight.Locked), dt, reduced);
+        Asteroids();
         if (flight is null) Showcase();
-        else Squadron(flight, radio, speaking, dt);
-        Objects.Add(player);
-        Thrusters();
-        Effects(dt, reduced, flight);
-        flash = Math.Max(0, flash - dt);
-        impact = Math.Max(0, impact - dt);
-    }
-
-    private void Starfield(bool menu)
-    {
-        foreach (var path in starPaths) path.Clear();
-        foreach (var star in Stars)
+        else
         {
-            var z = 85 - (star.Z + age * (menu ? .65 : 7.4)) % 80;
-            var at = V(star.X, star.Y, z);
-            var p = Camera.Project(at);
-            if (p.X < 0 || p.X > Camera.Width || p.Y < 0 || p.Y > Camera.Height) continue;
-            var tail = Camera.Project(at + V(0, 0, menu ? .05 : .73));
-            var path = starPaths[Math.Clamp((int)((80 - z) / 75 * 5), 0, 3)];
-            path.Append($"M{p.X:F1} {p.Y:F1}L{tail.X + .2f:F1} {tail.Y + .2f:F1}");
+            foreach (var ship in flight.Ships)
+            {
+                var pose = Raider(ship);
+                Objects.Add(pose);
+                var locked = flight.Locked == ship.Id;
+                Labels.Add(new(ship, Camera.Project(pose.At), BracketRadius(pose), locked ? flight.Prefix : "",
+                    locked, ship == radio, ship == radio && speaking));
+            }
+            PlaceWordRows();
+            Cockpit();
+            DrawCollisions(dt, reduced);
         }
-        for (var i = 0; i < starPaths.Length; i++) StarPaths[i] = starPaths[i].ToString();
+        Effects(dt, flight, reduced);
+        flash = Math.Max(0, flash - dt);
     }
 
-    private void Asteroids(bool menu)
+    private void DrawCollisions(double dt, bool reduced)
     {
-        var narrow = Camera.Width / Camera.Height < .9;
+        ShieldFlash = 0;
+        foreach (var collision in collisions)
+        {
+            var hull = collision.Hull;
+            var t = (float)(collision.Elapsed / CollisionSeconds);
+            var forward = Vector3.TransformNormal(Vector3.UnitZ, hull.Basis);
+            var recoil = 1.55f * MathF.Sin(t * MathF.PI / 2);
+            var slide = new Vector3(6 * collision.Side, -5.2f, 0) * (t * t);
+            var basis = reduced ? hull.Basis : Matrix4x4.CreateRotationX(-.42f * t) *
+                Matrix4x4.CreateRotationZ(.72f * collision.Side * t) * hull.Basis;
+            var flare = Math.Max(0, 1 - collision.Elapsed / .48);
+            Objects.Add(hull with { At = hull.At - forward * recoil + slide, Basis = basis,
+                Flash = (float)(flare * (reduced ? .16 : .38)) });
+            ShieldFlash = Math.Max(ShieldFlash, flare * (reduced ? .24 : .72));
+            collision.Elapsed += dt;
+        }
+        collisions.RemoveAll(collision => collision.Elapsed >= CollisionSeconds);
+    }
+
+    private void PlaceWordRows()
+    {
+        occupied.Clear();
+        var compact = Camera.Width < 760 || Camera.Height < 550;
+        var minY = Math.Min(Camera.Height * .24f, compact ? 83 : 124);
+        var maxY = Math.Max(minY, Camera.Height - (compact ? 103 : 150));
+        var hasLock = Labels.Exists(l => l.Locked);
+        foreach (var label in Labels)
+        {
+            var w = label.Radius * (label.Locked ? 1 : .70f);
+            var h = label.Radius * (label.Locked ? .74f : .39f);
+            occupied.Add(new(label.Point.X - w, label.Point.Y - h - (label.Locked || label.Radio ? 18 : 0),
+                label.Point.X + w, label.Point.Y + h));
+        }
+        // Claim space for the locked word first, then the radio cue, then the remaining contacts.
+        for (var priority = 0; priority < 3; priority++)
+        for (var i = 0; i < Labels.Count; i++)
+        {
+            var label = Labels[i];
+            var primary = label.Locked || !hasLock && label.Radio;
+            if ((primary ? 0 : label.Radio ? 1 : 2) != priority) continue;
+            var halfWidth = label.Ship.Word.Length * (label.Locked ? 12 : compact ? 8.5f : 10.5f);
+            var rowHeight = label.Locked ? 24 : compact ? 18 : 21;
+            var x = Math.Clamp(label.Point.X, Math.Min(halfWidth+3, Camera.Width/2), Math.Max(Camera.Width/2, Camera.Width-halfWidth-3));
+            var below = label.Slots.Y;
+            var above = label.Point.Y - label.Radius * .74f - rowHeight - (label.Radio || label.Locked ? 24 : 4);
+            var visible = false;
+            for (var attempt = 0; attempt < 4; attempt++)
+            {
+                var y = Math.Clamp(attempt switch { 0 => below, 1 => above, 2 => below + rowHeight + 4, _ => above - rowHeight - 4 }, minY, maxY);
+                var area = new Area(x - halfWidth - 2, y - 1, x + halfWidth + 2, y + rowHeight + 2);
+                if (priority > 0 && OverlapsPlaced(area)) continue;
+                if (Math.Abs(label.Point.X-x) > halfWidth + 8) break;
+                Labels[i] = label with { Slots = new(x, y) };
+                occupied.Add(area);
+                visible = true;
+                break;
+            }
+            if (!visible) Labels[i] = label with { Crowded = true };
+        }
+    }
+
+    private bool OverlapsPlaced(Area candidate)
+    {
+        foreach (var area in occupied) if (area.Overlaps(candidate)) return true;
+        return false;
+    }
+
+    private void Asteroids()
+    {
         for (var i = 0; i < Rocks.Length; i++)
         {
-            var (x, y, z, size) = Rocks[i];
-            var at = Camera.Anchor(menu ? (narrow ? NarrowX[i] : x) : FlightX[i], menu && narrow ? NarrowY[i] : y, z);
-            if (!menu) at.Z = (float)(z - (age * 1.35 + i * 2) % 15 + 2);
-            at.Y += (float)(Math.Sin(age * .18 + i) * .13);
-            Objects.Add(ModelPose.Create(4 + i, at, .7 + i * .8 + age * .055, i + age * .11, i * .9 + age * .055, size));
+            var (at, size) = Rocks[i];
+            if (InFlight)
+            {
+                at.Z = (float)(57 - (57 - at.Z + Age * (2 + i % 3 * .48)) % 55);
+                at.X *= 1.35f;
+            }
+            else
+            {
+                if (i > 2) continue;
+                at = Camera.Anchor(i == 0 ? .93 : i == 1 ? .54 : .09, i == 1 ? .22 : .77, at.Z);
+                size *= .65f;
+            }
+            at.Y += (float)(Math.Sin(Age * .18 + i) * .26);
+            Objects.Add(ModelPose.Create(4 + i % 4, at, .7 + i * .8 + Age * .075, i + Age * .12, i * .9, size));
         }
     }
 
     private void Showcase()
     {
         var mobile = Camera.Width < 720 && Camera.Height > Camera.Width;
-        var at = Camera.Anchor(mobile ? .59 : .737, (mobile ? .245 : .466) + Math.Sin(age * .58) * .007, 8.5);
-        var size = mobile ? Math.Min(Camera.Width * .63, Camera.Height * .30) : Math.Min(Camera.Width * .394, Camera.Height * .64);
-        player = ModelPose.Create(0, at, -.58 + Math.Sin(age * .32) * .045, 1.02 + Math.Sin(age * .22) * .09,
-            -.25 + Math.Sin(age * .31) * .07, size * 8.5 / Camera.FocalLength / 2.8);
+        var at = Camera.Anchor(mobile ? .60 : .735, (mobile ? .22 : .44) + Math.Sin(Age * .58) * .006, 8.5);
+        var width = mobile ? Math.Min(Camera.Width * .68, Camera.Height * .29) : Math.Min(Camera.Width * .37, Camera.Height * .56);
+        Objects.Add(ModelPose.Create(0, at, .43, -2.27 + Math.Sin(Age * .26) * .13,
+            -.13 + Math.Sin(Age * .29) * .045, width * 8.5 / Camera.FocalLength / 2.8));
         for (var i = 0; i < 3; i++)
         {
-            var p = Camera.Anchor((mobile ? .19 : .60) + i * .057, (mobile ? .20 : .25) - i * .029, 30 + i * 3);
-            Objects.Add(ModelPose.Create(i + 1, p, -.65, .97, .3, .57 - i * .05));
+            var p = Camera.Anchor((mobile ? .13 : .60) + i * .07, (mobile ? .16 : .235) - i * .027, 32 + i * 3);
+            Objects.Add(ModelPose.Create(i + 1, p, -.39, 2.05, .24, .62));
         }
     }
 
-    private void Squadron(Flight flight, Ship? radio, bool speaking, double dt)
+    private void Cockpit()
     {
-        var mobile = Camera.Width < Camera.Height;
-        var compact = Camera.Height < 550;
-        var size = compact ? 1.08 : mobile ? 1.25 : 1.57;
-        double aim = 0;
-        foreach (var ship in flight.Ships)
+        var basis = Camera.Basis;
+        var scale = Math.Min(Camera.Width, Camera.Height) / Camera.FocalLength;
+        Objects.Add(new(Models.ForedeckId, Camera.Anchor(.5, .89, 1.95), basis, scale * .81f, 0));
+        for (var i = 0; i < guns.Length; i++)
         {
-            var (x, y) = Lanes[ship.Lane];
-            var progress = ship.Progress;
-            var z = double.Lerp(27, 6.8, progress);
-            x = double.Lerp(x, .5 + (x - .5) * .54, progress) + Math.Sin(age * .68 + ship.Id) * .017;
-            y = double.Lerp(y, .51 + (y - .30) * .65, progress) + Math.Sin(age * .51 + ship.Id) * .012;
-            var at = Camera.Anchor(x, y, z);
-            if (tracks.TryGetValue(ship, out var old)) at = Vector3.Lerp(old.At, at, (float)(1 - Math.Exp(-dt * 4.5)));
-            var locked = flight.Locked == ship.Id;
-            var pose = ModelPose.Create(1 + ship.Id % 3, at, .70 + Math.Sin(age * .78 + ship.Id) * .13,
-                Math.PI + .37 * Math.Sin(age * .46 + ship.Id), .23 * Math.Sin(age * .72 + ship.Id), size,
-                locked && flashShip == ship ? flash / .16 : 0);
-            Objects.Add(pose);
-            tracks[ship] = pose;
-            var point = Camera.Project(at);
-            if (locked) aim = point.X / Camera.Width - .5;
-            Labels.Add(new(ship, point, BracketRadius(pose), locked ? flight.Prefix : "", locked, ship == radio, ship == radio && speaking));
+            var hand = i * 2 - 1;
+            var tip = Camera.Anchor(.5 + hand * .255, .735, 2.23);
+            var heel = Camera.Anchor(.5 + hand * .405, .977, 1.24);
+            var direction = Vector3.Normalize(tip - heel);
+            var mount = new Camera(Camera.Width, Camera.Height, direction).Basis;
+            guns[i] = new(Models.GunId, (tip + heel) / 2, mount, Vector3.Distance(tip, heel) / 1.5f, 0);
+            Objects.Add(guns[i]);
         }
-        var desired = Math.Min(Camera.Width * (mobile ? .34 : .23), Camera.Height * .29);
-        var panelHeight = compact || mobile ? 87 : 124;
-        var height = Math.Min(Camera.Height * .735, Camera.Height - panelHeight - desired * .56) / Camera.Height;
-        player = ModelPose.Create(0, Camera.Anchor(.5 + aim * .15, height + Math.Sin(age * 1.45) * .003, 5.1), -.30, -aim * .58,
-            -aim * .8 + Math.Sin(age * .73) * .027, desired * 5.1 / Camera.FocalLength / 2.3);
     }
 
-    private float BracketRadius(ModelPose pose) => Math.Clamp(Camera.FocalLength * pose.Size * 1.55f / pose.At.Z + 7,
-        24, Math.Max(24, Math.Min(Camera.Width * .26f, Camera.Height * .22f)));
-
-    private void Thrusters()
+    private float BracketRadius(ModelPose pose)
     {
-        for (var i = 0; i < Engines.Length; i++)
+        var z = Vector3.Dot(pose.At, Camera.Forward);
+        return Math.Clamp(Camera.FocalLength * pose.Size * 1.12f / z + 5, 20,
+            Math.Max(20, Math.Min(Camera.Width * .22f, Camera.Height * .17f)));
+    }
+
+    private void Effects(double dt, Flight? flight, bool reduced)
+    {
+        foreach (var star in Dust)
         {
-            var side = i * 2 - 1;
-            var nozzle = player.ToWorld(V(side * .36, -.015, -1.22));
-            var a = Camera.Project(nozzle);
-            var b = Camera.Project(player.ToWorld(V(side * .36, -.03, -2.18 - .085 * Math.Sin(age * 22 + side))));
-            var direction = b - a;
-            var r = Math.Clamp(Camera.FocalLength * player.Size * .104f / nozzle.Z, 1, 32);
-            var normal = new Vector2(-direction.Y, direction.X) * (r / Math.Max(.001f, direction.Length()));
-            static string Point(Vector2 p) => $"{p.X:F1} {p.Y:F1}";
-            var path = $"M{Point(a + normal)}Q{Point(a + direction * .52f + normal * .8f)} {Point(b)}Q{Point(a + direction * .42f - normal * .8f)} {Point(a - normal)}Z";
-            Engines[i] = new(a, b, r, path);
+            var z = 83 - (star.Z + Age * (InFlight ? 7.4 : .7)) % 80;
+            var at = V(star.X, star.Y, z);
+            if (Vector3.Dot(at, Camera.Forward) > 1)
+                Trails.Add(new(at, at + V(0, 0, InFlight ? .42 : .07), 0xcbe5ff, .37f, .012f));
         }
-    }
-
-    private void Effects(double dt, bool reduced, Flight? flight)
-    {
-        Sparks.Clear();
         foreach (var bolt in bolts)
         {
+            var from = bolt.From ??= MuzzlePosition(bolt.Barrel);
+            var to = flight?.Ships.Contains(bolt.Target) == true ? Raider(bolt.Target).At : bolt.Impact;
             var t = 1 - bolt.Life / .22;
-            var a = Camera.Project(Vector3.Lerp(bolt.From, bolt.To, (float)Math.Clamp(t * 1.4 - .36, 0, .985)));
-            var b = Camera.Project(Vector3.Lerp(bolt.From, bolt.To, (float)Math.Clamp(t * 1.4 + .07, 0, 1)));
-            Sparks.Add(new(a, b, "#38cafa", .68, 5));
-            Sparks.Add(new(a, b, "#edffff", 1, 1.8));
+            var a = Vector3.Lerp(from, to, (float)Math.Clamp(t * 1.45 - .36, 0, .98));
+            var b = Vector3.Lerp(from, to, (float)Math.Clamp(t * 1.45 + .065, 0, 1));
+            Trails.Add(new(a, b, 0x279dff, .52f, .093f));
+            Trails.Add(new(a, b, 0xc9ffff, 1, .024f));
             bolt.Life -= dt;
         }
         bolts.RemoveAll(b => b.Life <= 0);
-        foreach (var p in particles)
+        foreach (var particle in particles)
         {
-            var a = Camera.Project(p.At);
-            p.At += p.Velocity * (float)dt;
-            var b = Camera.Project(p.At + p.Velocity * .018f) + new Vector2(.5f);
-            Sparks.Add(new(a, b, p.Color, p.Life / p.Duration, 2));
-            p.Life -= dt;
+            var from = particle.At;
+            particle.At += particle.Velocity * (float)dt;
+            Trails.Add(new(from, particle.At + particle.Velocity * .027f, particle.Color,
+                (float)(particle.Life / particle.Duration), particle.Width));
+            particle.Life -= dt;
         }
         particles.RemoveAll(p => p.Life <= 0);
         Blast = null;
@@ -236,12 +374,11 @@ internal sealed class SpaceScene
         {
             var t = 1 - ring.Life / .65;
             var p = Camera.Project(ring.Target.At);
-            Blast = new(p, (.22 + t * 1.9) * Camera.FocalLength / ring.Target.At.Z, t, ring.Score);
+            Blast = new(p, (.22 + t * 1.9) * Camera.FocalLength / Vector3.Dot(ring.Target.At, Camera.Forward), t, ring.Score);
             if (flight is { Locked: null })
                 ClearedLabel = new(ring.Ship, p, BracketRadius(ring.Target), ring.Ship.Word, false, false, false);
             ring.Life -= dt;
             if (ring.Life <= 0) ring = null;
         }
-        ShieldFlash = impact * (reduced ? .35 : .8);
     }
 }

@@ -113,7 +113,7 @@ public partial class App : IAsyncDisposable
         feedback = Hint;
         radio.UnlockAudio();
         radio.Reset();
-        space.Reset();
+        space.Reset(flight);
         UpdateRange();
         Announce(practice ? "Practice flight" : $"Wave {flight!.Wave:00}");
         radio.Next(flight!, Now);
@@ -359,6 +359,7 @@ public partial class App : IAsyncDisposable
         }
         else EndApproach("Shields depleted.");
         Checkpoint();
+        StateHasChanged();
     }
 
     [JSInvokable]
@@ -373,7 +374,7 @@ public partial class App : IAsyncDisposable
             if (!flight.IsFlying)
             {
                 endDelay -= dt;
-                if (endDelay <= 0) { Finish(); StateHasChanged(); }
+                if (endDelay <= 0 && !space.Scene.HasCollision) { Finish(); StateHasChanged(); }
             }
             else if (radio.TimedOut(now)) { OpenDialog(Dialog.Audio); StateHasChanged(); }
             else

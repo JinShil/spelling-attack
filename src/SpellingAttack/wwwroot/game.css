@@ -33,6 +33,13 @@ button:focus-visible,input:focus-visible { outline: 2px solid var(--cyan); outli
 .universe,.orbit,.universe canvas,.scene-layer,.shade { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
 .universe { z-index: -2; background: #040b18 }
 .orbit { background: #050b16 url('art/orbit.webp') center center / cover no-repeat }
+.software-sky { position: absolute; inset: 0; background: #040912 url('art/galaxy.jpg') center / auto 145% }
+.software-planet { position: absolute; transform: translate(-50%,-50%); border-radius: 50%;
+  background: linear-gradient(115deg,#ffd5ad66 0%,#442a2330 22%,#0b1225df 54%,#060d1bf7 83%),url('art/mars.jpg') 42% 50% / cover;
+  box-shadow: inset 2px 1px 5px #ffc89a, inset -2px -1px 4px #637692, -2px 0 9px #f79a6540 }
+.gunsight { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); width: clamp(26px,3.6vmin,40px);
+  height: auto; stroke-linecap: round; pointer-events: none }
+.shield-flash { position: absolute; inset: 0; box-shadow: inset 0 0 35px 4px #ff693d; pointer-events: none }
 .universe canvas { display: block }
 .shade { background: linear-gradient(90deg,rgba(4,10,21,.61) 0%,rgba(4,10,21,.20) 37%,transparent 61%),linear-gradient(0deg,rgba(2,8,18,.71) 0%,transparent 22%, transparent 90%,rgba(1,5,14,.27)) }
 .flying .shade { background: linear-gradient(0deg,rgba(2,8,18,.69),transparent 24%,transparent 82%,rgba(2,8,18,.48)); }
@@ -129,7 +136,7 @@ h1 em { font: inherit; color: var(--orange) }
 .spelling-input:focus-within .slots > :first-child:empty,
 .spelling-input:focus-within .slots > :not(:empty) + :empty { border-color: var(--cyan); box-shadow: inset 0 -1px var(--cyan) }
 #ship-words { position: absolute; inset: 0; pointer-events: none }
-.ship-word { position: absolute; top: 0; left: 0; width: max-content; --cell-w: 21px; --cell-h: 24px; --cell-font: 17px; gap: 3px }
+.ship-word { position: absolute; transform: translateX(-50%); width: max-content; --cell-w: 21px; --cell-h: 24px; --cell-font: 17px; gap: 3px }
 .ship-word > span { border-radius: 3px; box-shadow: 0 1px 4px #02081299 }
 .ship-word.locked,.ship-word.cleared { z-index: 1 }
 .ship-word.waiting { --cell-w: 18px; --cell-h: 21px; --cell-font: 15px }

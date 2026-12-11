@@ -1,5 +1,5 @@
 import { hasWebGL, disposeGraphics } from "./graphics.js";
-export { initGraphics, uploadMesh, resizeGraphics, drawMeshes, drawTriangles } from "./graphics.js";
+export { initGraphics, resizeGraphics, drawMeshes, drawTriangles } from "./graphics.js";
 
 const laserClip = "./sfx/blaster-2.mp3?v=2";
 const explosionClip = "./sfx/epic-cinematic-explosion.mp3?v=2";

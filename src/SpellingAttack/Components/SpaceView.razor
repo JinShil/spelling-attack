@@ -1,50 +1,26 @@
+@using System.Numerics
 <div class="universe" aria-hidden="true">
-    <div class="orbit"></div>
-    <svg class="scene-layer" id="dust">
-        <defs>
-            <radialGradient id="engine-glow"><stop stop-color="#2ab7ff" stop-opacity=".76"/><stop offset="1" stop-color="#2ab7ff" stop-opacity="0"/></radialGradient>
-            <radialGradient id="radio-glow"><stop stop-color="#ffcd77" stop-opacity=".65"/><stop offset="1" stop-color="#ffcd77" stop-opacity="0"/></radialGradient>
-            <radialGradient id="enemy-glow"><stop stop-color="#ff4e24" stop-opacity=".18"/><stop offset="1" stop-color="#ff4e24" stop-opacity="0"/></radialGradient>
-        </defs>
-        @for (var i = 0; i < Scene.StarPaths.Length; i++)
-        {
-            <path d="@Scene.StarPaths[i]" fill="none" stroke="#dcefff" stroke-width="@(1+i*.18)" stroke-opacity="@(.14+i*.17)" stroke-linecap="round" />
-        }
-        @foreach (var label in Scene.Labels)
-        {
-            <circle cx="@label.Point.X" cy="@label.Point.Y" r="@(label.Radius*(label.Speaking ? .95 : .72))"
-                    fill="@(label.Speaking ? "url(#radio-glow)" : "url(#enemy-glow)")" />
-        }
-        @for (var i = 0; i < Scene.Engines.Length; i++)
-        {
-            var engine = Scene.Engines[i];
-            <defs><linearGradient id="@($"exhaust-{i}")" gradientUnits="userSpaceOnUse" x1="@engine.Nozzle.X" y1="@engine.Nozzle.Y" x2="@engine.Tail.X" y2="@engine.Tail.Y">
-                <stop stop-color="#eaffff"/><stop offset=".2" stop-color="#3ee4ff" stop-opacity=".96"/>
-                <stop offset=".56" stop-color="#2787ff" stop-opacity=".64"/><stop offset="1" stop-color="#2168ff" stop-opacity="0"/>
-            </linearGradient></defs>
-            <path d="@engine.Path" fill="@($"url(#exhaust-{i})")"/>
-            <circle cx="@engine.Nozzle.X" cy="@engine.Nozzle.Y" r="@(engine.Radius*3.8)" fill="url(#engine-glow)"/>
-        }
-    </svg>
+    @if (Scene.InFlight && !wasHardware)
+    {
+        var camera = Scene.Camera;
+        var planet = camera.Project(SpaceScene.Planet);
+        var radius = camera.FocalLength * SpaceScene.PlanetRadius / Vector3.Dot(camera.Forward, SpaceScene.Planet);
+        <div class="software-sky" style="@($"background-position:{48+camera.Forward.X*38:F2}% {54-camera.Forward.Y*54:F2}%")"></div>
+        <div class="software-planet" style="@($"left:{planet.X:F1}px;top:{planet.Y:F1}px;width:{radius*2:F1}px;height:{radius*2:F1}px")"></div>
+    }
+    else if (!Scene.InFlight)
+    {
+        <div class="orbit"></div>
+    }
     <canvas id="ships"></canvas><canvas id="fallback" hidden></canvas>
-    <svg class="scene-layer" id="fx">
-        @foreach (var spark in Scene.Sparks)
-        {
-            <line x1="@spark.Start.X" y1="@spark.Start.Y" x2="@spark.End.X" y2="@spark.End.Y" stroke="@spark.Color" stroke-opacity="@spark.Opacity" stroke-width="@spark.Width"/>
-        }
-        @if (Scene.Blast is { } blast)
-        {
-            <g opacity="@(1-blast.Progress)">
-                <circle cx="@blast.Center.X" cy="@blast.Center.Y" r="@blast.Radius" fill="url(#radio-glow)" stroke="#ff8247" stroke-width="@(1.8-1.5*blast.Progress)"/>
-                <text x="@blast.Center.X" y="@(blast.Center.Y-18-28*blast.Progress)" text-anchor="middle" fill="#ffe9bf" font-size="20" font-weight="700">+@blast.Score</text>
-            </g>
-        }
-        @if (Scene.ShieldFlash > 0)
-        {
-            <rect x="2" y="2" width="@(Scene.Camera.Width-4)" height="@(Scene.Camera.Height-4)" fill="none" stroke="#ff673d" stroke-width="5" stroke-opacity="@Scene.ShieldFlash"/>
-        }
-    </svg>
     <div class="shade"></div>
+    @if (Scene.InFlight)
+    {
+        <svg class="gunsight" id="reticle" viewBox="0 0 40 40" fill="none">
+            <path d="@SightPath" stroke="#05202b" stroke-width="4"/>
+            <path d="@SightPath" stroke="#d3fbff" stroke-width="1.65"/>
+        </svg>
+    }
     <div id="ship-words">
         @foreach (var label in Scene.Labels)
         {
@@ -57,50 +33,66 @@
         @if (label.Locked || label.Radio)
         {
             var r = label.Radius;
-            <div class="target-mark @(label.Locked ? "locked" : "") @(label.Speaking ? "speaking" : "")"
+            <div class="target-mark @(label.Locked ? "locked" : "") @(label.Speaking ? "speaking" : "")" data-lane="@label.Ship.Lane"
                  style="@($"left:{label.Point.X-r:F1}px;top:{label.Point.Y-r*.74:F1}px;width:{2*r:F1}px;height:{2*r*.74:F1}px")">
                 <b>@(label.Locked ? (label.Speaking ? "LOCKED · SPEAKING" : "TARGET LOCK") : (label.Speaking ? "SPEAKING" : "ENTER TO LOCK"))</b>
             </div>
         }
     }
+    @if (Scene.Blast is { } blast)
+    {
+        <svg class="scene-layer score-blast">
+            <g opacity="@(1-blast.Progress)">
+                <circle cx="@blast.Center.X" cy="@blast.Center.Y" r="@blast.Radius" fill="none" stroke="#ffae73" stroke-width="@(1.8-1.5*blast.Progress)"/>
+                <text x="@blast.Center.X" y="@(blast.Center.Y-18-28*blast.Progress)" text-anchor="middle" fill="#ffe9bf" font-size="20" font-weight="700">+@blast.Score</text>
+            </g>
+        </svg>
+    }
+    @if (Scene.ShieldFlash > 0) { <div class="shield-flash" style="@($"opacity:{Scene.ShieldFlash:F2}")"></div> }
 </div>
 
 @code {
+    private const string SightPath = "M2 20h8 M30 20h8 M20 2v7 M20 31v7 M22 20a2 2 0 1 1-4 0a2 2 0 1 1 4 0";
     internal SpaceScene Scene { get; } = new();
     private Renderer renderer = null!;
     private IJSInProcessObjectReference browser = null!;
-    private double lastDraw = -1, lastRatio;
+    private double lastDraw = -1, nextDraw, lastRatio;
     private bool wasPaused, wasHardware;
 
     internal void Initialize(IJSInProcessObjectReference module)
     {
         browser = module;
         renderer = new Renderer(module);
+        browser.InvokeVoid("initGraphics");
     }
 
-    internal void Draw(double now, Camera camera, double pixelRatio, bool hardware, Flight? flight, Ship? radio, bool speaking, bool paused, bool reduced)
+    internal void Draw(double now, Camera viewport, double pixelRatio, bool hardware, Flight? flight, Ship? radio, bool speaking, bool paused, bool reduced)
     {
-        var ratio = Math.Min(pixelRatio, hardware ? 1.75 : 1.3);
-        var resized = camera != Scene.Camera || ratio != lastRatio || hardware != wasHardware;
-        if (!resized && (wasPaused && paused || now-lastDraw < 1d/(reduced || !hardware ? 30 : 60)-.001)) return;
-        if (resized) browser.InvokeVoid("resizeGraphics", camera.Width, camera.Height, ratio);
-        var dt = paused || lastDraw < 0 ? 0 : Math.Clamp(now-lastDraw, 0, .08);
+        var ratio = Math.Min(pixelRatio, hardware ? 1.5 : 1.2);
+        var resized = viewport.Width != Scene.Camera.Width || viewport.Height != Scene.Camera.Height ||
+            ratio != lastRatio || hardware != wasHardware;
+        if (!resized && paused == wasPaused && (paused || now + .0015 < nextDraw)) return;
+        if (resized) browser.InvokeVoid("resizeGraphics", viewport.Width, viewport.Height, ratio);
+        var dt = paused || wasPaused || lastDraw < 0 ? 0 : Math.Clamp(now-lastDraw, 0, .3);
+        var interval = 1d / (reduced || !hardware ? 30 : 60);
+        nextDraw = Math.Clamp(nextDraw + interval, now, now + interval);
         (lastDraw, lastRatio, wasPaused, wasHardware) = (now, ratio, paused, hardware);
-        Scene.Update(camera, dt, flight, radio, speaking, reduced);
-        renderer.Draw(camera, Scene.Objects, hardware);
+        Scene.Update(viewport, dt, flight, radio, speaking, reduced);
+        renderer.Draw(Scene, hardware, reduced);
         StateHasChanged();
     }
 
-    internal void Reset()
+    internal void Reset(Flight? flight = null)
     {
-        Scene.Reset();
+        Scene.Reset(flight);
         lastDraw = -1;
+        nextDraw = 0;
         wasPaused = false;
     }
 
-    private RenderFragment Row(SpaceScene.Label label, string state) => @<div @key="label.Ship"
+    private RenderFragment Row(SpaceScene.Label label, string state) => @<div @key="label.Ship" data-lane="@label.Ship.Lane"
         class="ship-word slots @state @(label.Speaking ? "speaking" : label.Radio && !label.Locked ? "cued" : "")"
-        style="@($"transform:translate({label.Point.X:F0}px,{label.Point.Y+label.Radius*.74+3:F0}px) translateX(-50%)")">
+        style="@($"left:{label.Slots.X:F1}px;top:{label.Slots.Y:F1}px")" hidden="@label.Crowded">
         <LetterCells Length="@label.Ship.Word.Length" Typed="@label.Typed"/>
     </div>;
 }

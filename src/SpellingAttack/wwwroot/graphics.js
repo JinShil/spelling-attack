@@ -1,90 +1,75 @@
-// C# supplies static mesh buffers, camera transforms and depth-sorted fallback triangles.
-let canvas, fallback, gl, program, attributes, uniforms, events, hardware = false;
-const meshes = [];
+// The Canvas renderer stays available while the fleet loads and across WebGL context loss.
+let canvas, fallback, driver, events, size, hardware = false;
 const floats = bytes => new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
 export const hasWebGL = () => hardware;
 
-function upload(mesh) {
-    mesh.buffer = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, mesh.data, gl.STATIC_DRAW);
+function select(enabled) {
+    hardware = enabled;
+    canvas.dataset.renderer = enabled ? "webgl2" : "software-3d";
+    canvas.hidden = !enabled;
+    fallback.canvas.hidden = enabled;
 }
 
-export function uploadMesh(bytes) {
-    const mesh = { data: floats(bytes), buffer: null };
-    meshes.push(mesh);
-    if (hardware) upload(mesh);
-}
-
-export function initGraphics(vertex, fragment) {
+export function initGraphics() {
     canvas = document.getElementById("ships");
     fallback = document.getElementById("fallback").getContext("2d");
-    gl = canvas.getContext("webgl", { alpha: true, antialias: true, depth: true, powerPreference: "low-power" });
-    function select(enabled) {
-        hardware = enabled;
-        canvas.dataset.renderer = enabled ? "webgl" : "software-3d";
-        canvas.hidden = !enabled;
-        fallback.canvas.hidden = enabled;
-    }
-    function connect() {
-        if (!gl) { select(false); return; }
-        program = gl.createProgram();
-        for (const [type, code] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
-            const shader = gl.createShader(type);
-            gl.shaderSource(shader, code);
-            gl.compileShader(shader);
-            gl.attachShader(program, shader);
-            gl.deleteShader(shader);
-        }
-        gl.linkProgram(program);
-        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) { select(false); return; }
-        gl.useProgram(program);
-        attributes = ["aPosition", "aNormal", "aColor", "aGlow"].map(name => gl.getAttribLocation(program, name));
-        attributes.forEach(i => gl.enableVertexAttribArray(i));
-        uniforms = Object.fromEntries(["uBasis", "uAt", "uSize", "uLens", "uFlash"].map(name => [name, gl.getUniformLocation(program, name)]));
-        gl.enable(gl.DEPTH_TEST);
-        gl.depthFunc(gl.LEQUAL);
-        meshes.forEach(upload);
-        select(true);
-    }
-    connect();
     events = new AbortController();
-    canvas.addEventListener("webglcontextlost", event => { event.preventDefault(); select(false); }, { signal: events.signal });
-    canvas.addEventListener("webglcontextrestored", connect, { signal: events.signal });
+    const signal = events.signal;
+    select(false);
+    let gl;
+    try {
+        gl = canvas.getContext("webgl2", { alpha: true, antialias: devicePixelRatio < 2, depth: true, powerPreference: "high-performance" });
+    } catch { return; }
+    if (!gl) return;
+    let loading = false, restoredWhileLoading = false;
+    async function load() {
+        loading = true;
+        restoredWhileLoading = false;
+        try {
+            const module = await import("./flight-renderer.js");
+            if (signal.aborted || gl.isContextLost()) return;
+            const ready = await module.createFlightRenderer(canvas, gl, signal);
+            if (signal.aborted) { ready.dispose(); return; }
+            driver = ready;
+            if (size) driver.resize(...size);
+            select(!gl.isContextLost());
+        } catch (error) {
+            if (!signal.aborted) console.warn("Using the Canvas flight renderer.", error);
+        } finally {
+            loading = false;
+            if (restoredWhileLoading && !driver && !signal.aborted && !gl.isContextLost()) void load();
+        }
+    }
+    canvas.addEventListener("webglcontextlost", event => { event.preventDefault(); select(false); }, { signal });
+    canvas.addEventListener("webglcontextrestored", () => {
+        if (driver) select(true);
+        else if (loading) restoredWhileLoading = true;
+        else void load();
+    }, { signal });
+    void load();
 }
 
 export function resizeGraphics(width, height, ratio) {
-    for (const layer of [canvas, fallback.canvas]) {
-        layer.width = Math.max(1, Math.round(width * ratio));
-        layer.height = Math.max(1, Math.round(height * ratio));
-    }
+    size = [width, height, ratio];
+    fallback.canvas.width = Math.max(1, Math.round(width * ratio));
+    fallback.canvas.height = Math.max(1, Math.round(height * ratio));
     fallback.setTransform(ratio, 0, 0, ratio, 0, 0);
+    driver?.resize(width, height, ratio);
 }
 
-export function drawMeshes(lensX, lensY, bytes, count) {
-    const poses = floats(bytes);
-    gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.uniform2f(uniforms.uLens, lensX, lensY);
-    for (let i = 0; i < count * 15; i += 15) {
-        const mesh = meshes[poses[i]];
-        gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buffer);
-        attributes.forEach((a, j) => gl.vertexAttribPointer(a, j === 3 ? 1 : 3, gl.FLOAT, false, 40, j * 12));
-        gl.uniform1f(uniforms.uSize, poses[i + 1]);
-        gl.uniform1f(uniforms.uFlash, poses[i + 2]);
-        gl.uniform3fv(uniforms.uAt, poses.subarray(i + 3, i + 6));
-        gl.uniformMatrix3fv(uniforms.uBasis, false, poses.subarray(i + 6, i + 15));
-        gl.drawArrays(gl.TRIANGLES, 0, mesh.data.length / 10);
-    }
+export function drawMeshes(focal, x, y, z, flying, age, reduced, poses, count, trails, trailCount) {
+    if (hardware) driver.draw(focal, x, y, z, flying, age, reduced, floats(poses), count, floats(trails), trailCount);
 }
 
-export function drawTriangles(bytes, count) {
+const cssColor = value => "#" + (value | 0).toString(16).padStart(6, "0");
+
+export function drawTriangles(bytes, count, trailBytes, trailCount) {
     const data = floats(bytes), ctx = fallback;
-    ctx.clearRect(0, 0, ctx.canvas.clientWidth, ctx.canvas.clientHeight);
+    ctx.clearRect(0, 0, size[0], size[1]);
     ctx.lineJoin = "round";
     ctx.lineWidth = .48;
     for (let i = 0; i < count * 7; i += 7) {
-        ctx.fillStyle = ctx.strokeStyle = "#" + data[i + 6].toString(16).padStart(6, "0");
+        ctx.fillStyle = ctx.strokeStyle = cssColor(data[i + 6]);
         ctx.beginPath();
         ctx.moveTo(data[i], data[i + 1]);
         ctx.lineTo(data[i + 2], data[i + 3]);
@@ -93,13 +78,24 @@ export function drawTriangles(bytes, count) {
         ctx.fill();
         ctx.stroke();
     }
+    const trails = floats(trailBytes);
+    ctx.globalCompositeOperation = "lighter";
+    for (let i = 0; i < trailCount * 9; i += 9) {
+        ctx.strokeStyle = cssColor(trails[i + 6]);
+        ctx.globalAlpha = trails[i + 7];
+        ctx.lineWidth = trails[i + 8];
+        ctx.beginPath();
+        ctx.moveTo(trails[i], trails[i + 1]);
+        ctx.lineTo(trails[i + 3], trails[i + 4]);
+        ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
 }
 
 export function disposeGraphics() {
-    if (gl && hardware) {
-        meshes.forEach(mesh => gl.deleteBuffer(mesh.buffer));
-        gl.deleteProgram(program);
-    }
-    events.abort();
-    meshes.length = 0;
+    events?.abort();
+    driver?.dispose();
+    driver = size = null;
+    hardware = false;
 }

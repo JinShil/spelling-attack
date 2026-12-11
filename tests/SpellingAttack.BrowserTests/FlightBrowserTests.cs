@@ -22,6 +22,12 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         Path.GetFileNameWithoutExtension(new Uri(await page.EvaluateAsync<string>("testVoice.calls.at(-1)")).AbsolutePath);
     private static async Task<Pilot> Saved(IPage page) =>
         PilotSave.Read(await page.EvaluateAsync<string>("k => localStorage.getItem(k)", PilotSave.Key), null, false);
+    private static async Task OpenCheckpoint(IPage page, Pilot pilot)
+    {
+        var value = JsonSerializer.Serialize(PilotSave.Write(pilot));
+        await page.AddInitScriptAsync($"localStorage.setItem('{PilotSave.Key}', {value})");
+        await page.GotoAsync("./");
+    }
     private static async Task Speaker(IPage page, int index, string word)
     {
         var row = Row(page, index);
@@ -63,7 +69,7 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         await page.GotoAsync("./");
         await Expect(page.GetByRole(AriaRole.Heading, new() { NameRegex = new("orbital\\s*intercept", RegexOptions.IgnoreCase) })).ToBeVisibleAsync();
         await Expect(page.Locator("input[type=file],textarea")).ToHaveCountAsync(0);
-        await Expect(page.Locator("#ships")).ToHaveAttributeAsync("data-renderer", new Regex("^(webgl|software-3d)$"));
+        await Expect(page.Locator("#ships")).ToHaveAttributeAsync("data-renderer", new Regex("^(webgl2|software-3d)$"));
         Assert.True(await page.EvaluateAsync<bool>("document.documentElement.scrollWidth <= innerWidth"));
         await page.EvaluateAsync("document.fonts.ready.then(() => true)");
         await Screenshot(page, device, "hangar");
@@ -479,6 +485,45 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
     }
 
     [Fact]
+    public async Task ShieldImpactKeepsTheHullVisibleAsItReboundsBeforeResults()
+    {
+        await using var context = await site.NewContext("Desktop Chrome", false);
+        var page = await context.NewPageAsync();
+        var pilot = new Pilot { Flight = new Flight(Pace.Cadet, Enumerable.Range(0, Vocabulary.Words.Count)) };
+        var checkpoint = JsonNode.Parse(PilotSave.Write(pilot))!;
+        checkpoint["flight"]!["shields"] = 1;
+        checkpoint["flight"]!["ships"]![0]!["progress"] = .97;
+        await page.AddInitScriptAsync($"localStorage.setItem('{PilotSave.Key}',{JsonSerializer.Serialize(checkpoint.ToJsonString())})");
+        await page.GotoAsync("./");
+        await Expect(page.Locator("#ships")).ToHaveAttributeAsync("data-renderer", "webgl2", new() { Timeout = 20000 });
+        await page.EvaluateAsync("""
+            async () => {
+                const { Mesh, Vector3 } = await import(new URL('vendor/three.js', document.baseURI));
+                const previous = Mesh.prototype.onBeforeRender;
+                window.collisionHulls = [];
+                Mesh.prototype.onBeforeRender = function(renderer, scene, camera, ...args) {
+                    previous.call(this, renderer, scene, camera, ...args);
+                    if (!document.querySelector('#reticle')) return;
+                    let hull = this;
+                    while (hull.parent && hull.parent !== scene) hull = hull.parent;
+                    if (hull.name !== 'Exterior' && hull.name !== 'Distant') return;
+                    const at = hull.getWorldPosition(new Vector3());
+                    if (at.z > -9) collisionHulls.push([-at.z, at.y]);
+                };
+            }
+            """);
+
+        await Button(page, "Resume mission").ClickAsync();
+        await Expect(page.Locator("#cockpit:not([hidden]) #shields[aria-label='0 shields remaining']")).ToBeVisibleAsync();
+        await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Shields down" })).ToBeVisibleAsync();
+
+        var positions = await page.EvaluateAsync<double[][]>("collisionHulls");
+        var contact = Array.FindIndex(positions, position => position[0] < 4.65);
+        Assert.True(contact >= 0, "The incoming hull never reached the cockpit shield.");
+        Assert.Contains(positions.Skip(contact + 1), position => position[0] > 5 && position[1] < -.75);
+    }
+
+    [Fact]
     public async Task SoftwareRendererSurvivesAnImpactAndOffersPracticeForTheMissedWord()
     {
         await using var context = await site.NewContext("Desktop Chrome", false);
@@ -486,7 +531,7 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         await page.AddInitScriptAsync("""
             const original = HTMLCanvasElement.prototype.getContext;
             HTMLCanvasElement.prototype.getContext = function(type,...args) {
-                return type === 'webgl' ? null : original.call(this,type,...args);
+                return type === 'webgl2' ? null : original.call(this,type,...args);
             };
             """);
         await Launch(page);
@@ -590,27 +635,173 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
     }
 
     [Fact]
+    public async Task TheCameraTracksLockedHullsAndHoldsAimAfterDestruction()
+    {
+        await using var context = await site.NewContext("Desktop Chrome", false);
+        var page = await context.NewPageAsync();
+        int[] firstWave = [5, 6, 7, 8, 2];
+        var order = firstWave.Concat(Enumerable.Range(0, Vocabulary.Words.Count).Except(firstWave));
+        await OpenCheckpoint(page, new Pilot { Flight = new Flight(Pace.Cadet, order), Pace = Pace.Cadet });
+        await Expect(page.Locator("#ships")).ToHaveAttributeAsync("data-renderer", "webgl2", new() { Timeout = 20000 });
+        // Observe the model matrices actually submitted to Three.js, independently of the Blazor HUD.
+        await page.EvaluateAsync("""
+            async () => {
+                const { Mesh, Vector3 } = await import(new URL('vendor/three.js', document.baseURI));
+                const previous = Mesh.prototype.onBeforeRender;
+                window.projectedHulls = {};
+                Mesh.prototype.onBeforeRender = function(renderer, scene, camera, ...args) {
+                    previous.call(this, renderer, scene, camera, ...args);
+                    if (!document.querySelector('#reticle')) return;
+                    let hull = this;
+                    while (hull.parent && hull.parent !== scene) hull = hull.parent;
+                    if (hull.name !== 'Exterior' && hull.name !== 'Distant') return;
+                    const at = hull.getWorldPosition(new Vector3()), p = at.clone().project(camera);
+                    const nose = new Vector3(0, 0, -1).transformDirection(hull.matrixWorld);
+                    window.cameraHeading = camera.matrixWorld.elements.slice(8, 11);
+                    const canvas = renderer.domElement.getBoundingClientRect();
+                    const side = at.x < -3 ? 'left' : at.x > 3 ? 'right' : 'lead';
+                    projectedHulls[side] = { x: canvas.left + (1+p.x)*canvas.width/2,
+                        y: canvas.top + (1-p.y)*canvas.height/2, z: at.z,
+                        position: at.toArray(), nose: nose.toArray(), facing: -nose.dot(at.clone().normalize()) };
+                };
+                window.sightError = side => {
+                    const p = projectedHulls[side], r = document.querySelector('#reticle')?.getBoundingClientRect();
+                    return p && r ? Math.hypot(p.x-r.left-r.width/2, p.y-r.top-r.height/2) : Infinity;
+                };
+            }
+            """);
+        await Button(page, "Resume mission").ClickAsync();
+        var ships = (await Saved(page)).Flight!.Ships;
+        var left = ships.Single(s => s.Lane == 1).Word;
+        var right = ships.Single(s => s.Lane == 2).Word;
+        await page.Keyboard.PressAsync("Tab");
+        await Speaker(page, 1, left);
+        await page.WaitForFunctionAsync("() => projectedHulls.left && projectedHulls.right && sightError('left') > 80");
+        Assert.InRange(await page.EvaluateAsync<double>("Math.hypot(cameraHeading[0], cameraHeading[1])"), 0, .00001);
+        Assert.True(await page.EvaluateAsync<double>("projectedHulls.left.z") < -35);
+        Assert.InRange(await page.EvaluateAsync<double>("Math.min(...Object.values(projectedHulls).map(hull => hull.facing))"), .99, 1.00001);
+        var initialRight = await page.EvaluateAsync<double>("projectedHulls.right.x");
+        await page.Keyboard.PressAsync("Enter");
+        await Slots(page.Locator(".ship-word.locked"), left);
+        await page.WaitForFunctionAsync("() => sightError('left') <= 3");
+        Assert.True(await page.EvaluateAsync<double>("projectedHulls.right.x") - initialRight > 40);
+        var position = await page.EvaluateAsync<double[]>("projectedHulls.left.position");
+        await page.WaitForFunctionAsync("z => projectedHulls.left.z > z + .15 && sightError('left') <= 3", position[2]);
+        var alignment = await page.EvaluateAsync<double>("""
+            start => {
+                const { position, nose } = projectedHulls.left;
+                const motion = position.map((value, i) => value - start[i]);
+                return motion.reduce((dot, value, i) => dot + value * nose[i], 0) / Math.hypot(...motion);
+            }
+            """, position);
+        Assert.InRange(alignment, .999, 1.00001);
+
+        await page.Keyboard.PressAsync("Enter");
+        await page.Locator("#answer").PressAsync(right[..1]);
+        await Slots(page.Locator(".ship-word.locked"), right, right[..1]);
+        await page.WaitForFunctionAsync("() => sightError('right') <= 3");
+        await page.SetViewportSizeAsync(390, 355);
+        await page.WaitForFunctionAsync("() => sightError('right') <= 3 && document.querySelector('#reticle').getBoundingClientRect().right < 390");
+        var headingBeforeKill = await page.EvaluateAsync<double[]>("cameraHeading");
+        await page.Locator("#answer").FillAsync(right);
+        await Expect(page.Locator("#clears")).ToHaveTextAsync("1 / 20 cleared");
+        var blast = page.Locator(".score-blast");
+        await Expect(blast).ToHaveCountAsync(1);
+        await Expect(blast).ToHaveCountAsync(0);
+        var drift = await page.EvaluateAsync<double>("before => Math.hypot(...cameraHeading.map((v, i) => v - before[i]))", headingBeforeKill);
+        Assert.InRange(drift, 0, .01);
+
+        await Start(page, left);
+        await page.WaitForFunctionAsync("() => sightError('left') <= 3");
+    }
+
+    [Theory, MemberData(nameof(Layouts))]
+    public async Task ReducedMotionCentersAllFiveLanesOnTheFirstLockedFrame(string device)
+    {
+        var flight = new Flight(Pace.Cadet, [5, 6, 7, 8, 2, 3, 4, 14, 15, 13]);
+        var pilot = new Pilot { Flight = flight, Pace = Pace.Cadet };
+        pilot.Settings.ReducedMotion = true;
+        await using var context = await site.NewContext(device, false);
+        var page = await context.NewPageAsync();
+        await OpenCheckpoint(page, pilot);
+        await Button(page, "Resume mission").ClickAsync();
+        await Expect(page.Locator(".ship-word")).ToHaveCountAsync(5);
+        foreach (var keyboardOpen in new[] { false, true })
+        {
+            if (keyboardOpen) await page.SetViewportSizeAsync(390, 355);
+            foreach (var ship in flight.Ships)
+            {
+                await page.EvaluateAsync("""
+                    () => {
+                        window.firstLock = null;
+                        const observer = new MutationObserver(() => {
+                            const mark = document.querySelector('.target-mark.locked');
+                            if (!mark) return;
+                            const r = mark.getBoundingClientRect(), sight = document.querySelector('#reticle').getBoundingClientRect();
+                            const word = document.querySelector('.ship-word.locked').getBoundingClientRect();
+                            const panel = document.querySelector('#console').getBoundingClientRect();
+                            window.firstLock = {
+                                error: Math.hypot(r.x+r.width/2-sight.x-sight.width/2, r.y+r.height/2-sight.y-sight.height/2),
+                                readable: word.width > 0 && word.left >= 0 && word.right <= innerWidth && word.top > 0 && word.bottom <= panel.top
+                            };
+                            observer.disconnect();
+                        });
+                        observer.observe(document.querySelector('.universe'), {subtree:true, childList:true, attributes:true});
+                    }
+                    """);
+                await page.Locator("#answer").PressAsync(ship.Word[..1]);
+                await page.WaitForFunctionAsync("() => firstLock !== null");
+                Assert.InRange(await page.EvaluateAsync<double>("firstLock.error"), 0, 3);
+                Assert.True(await page.EvaluateAsync<bool>("firstLock.readable"), $"Locked word is obscured in lane {ship.Lane}.");
+                await Slots(page.Locator(".ship-word.locked"), ship.Word, ship.Word[..1]);
+                await page.Keyboard.PressAsync("Enter");
+                await Expect(page.Locator(".target-mark.locked")).ToHaveCountAsync(0);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task MissingFleetAssetStillAllowsAFirstPersonLockAndKill()
+    {
+        await using var context = await site.NewContext("Desktop Chrome", false);
+        var page = await context.NewPageAsync();
+        await page.RouteAsync("**/fleet/kanara.glb", route => route.AbortAsync());
+        await Launch(page);
+        var word = (await Saved(page)).Flight!.Ships.Single(s => s.Lane == 1).Word;
+        await Start(page, word);
+        await Expect(page.Locator("#ships")).ToHaveAttributeAsync("data-renderer", "software-3d");
+        await page.WaitForFunctionAsync("""
+            () => {
+                const target = document.querySelector('.target-mark.locked').getBoundingClientRect();
+                const sight = document.querySelector('#reticle').getBoundingClientRect();
+                return Math.hypot(target.x+target.width/2-sight.x-sight.width/2,
+                    target.y+target.height/2-sight.y-sight.height/2) <= 3;
+            }
+            """);
+        await page.Locator("#answer").FillAsync(word);
+        await Expect(page.Locator("#clears")).ToHaveTextAsync("1 / 20 cleared");
+    }
+
+    [Fact]
     public async Task CanvasKeepsDrawingIfTheBrowserReclaimsWebGL()
     {
         await using var context = await site.NewContext("Desktop Chrome", false);
         var page = await context.NewPageAsync();
         await Launch(page);
         var canvas = page.Locator("#ships");
-        if (await canvas.GetAttributeAsync("data-renderer") == "webgl")
-        {
-            await canvas.EvaluateAsync("c => { window.loss = c.getContext('webgl').getExtension('WEBGL_lose_context'); loss.loseContext(); }");
-            await Expect(canvas).ToHaveAttributeAsync("data-renderer", "software-3d");
-            await page.WaitForFunctionAsync("""
-                () => {
-                    const c = document.querySelector('#fallback');
-                    return c.getContext('2d').getImageData(0,0,c.width,c.height).data.some(v => v !== 0);
-                }
-                """);
-            await page.EvaluateAsync("loss.restoreContext()");
-            await Expect(canvas).ToHaveAttributeAsync("data-renderer", "webgl");
-        }
-        else await Expect(page.Locator("#fallback")).ToBeVisibleAsync();
+        await Expect(canvas).ToHaveAttributeAsync("data-renderer", "webgl2", new() { Timeout = 20000 });
         var word = await TargetSpeaker(page);
+        await canvas.EvaluateAsync("c => { window.loss = c.getContext('webgl2').getExtension('WEBGL_lose_context'); loss.loseContext(); }");
+        await Expect(canvas).ToHaveAttributeAsync("data-renderer", "software-3d");
+        await page.WaitForFunctionAsync("""
+            () => {
+                const c = document.querySelector('#fallback');
+                return c.getContext('2d').getImageData(0,0,c.width,c.height).data.some(v => v !== 0);
+            }
+            """);
+        await page.EvaluateAsync("loss.restoreContext()");
+        await Expect(canvas).ToHaveAttributeAsync("data-renderer", "webgl2");
+        await Slots(page.Locator(".ship-word.locked"), word, word[..1]);
         await page.Locator("#answer").FillAsync(word);
         await Expect(page.Locator("#clears")).ToHaveTextAsync("1 / 20 cleared");
     }

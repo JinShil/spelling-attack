@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild three-entry.js --bundle --minify --format=esm --target=es2022 --outfile=../../src/SpellingAttack/wwwroot/vendor/three.js"
+  },
+  "devDependencies": {
+    "three": "0.180.0",
+    "esbuild": "0.25.12"
+  }
+}
