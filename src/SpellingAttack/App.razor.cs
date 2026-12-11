@@ -37,6 +37,8 @@ public partial class App : IAsyncDisposable
     private string Answer => flight?.Prefix is { Length: > 0 } prefix ? prefix : lastWord;
     private int AnswerLength => flight?.Locked is int id ? Vocabulary.Words[id].Length : Math.Max(1, lastWord.Length);
     private string Hint => flight?.Locked is null ? SelectHint : SpellHint;
+    private string EnterLabel => flight is not { Locked: int locked } mission ? "Lock" :
+        space.Scene.ClosestShip(mission)?.Id == locked ? "Replay" : "Release";
     private bool WaitingForShip => flight is { IsFlying: true, Ships.Count: 0 };
     private string SignalLabel => flight is { IsFlying: false } ? (flight.Shields == 0 ? "SHIELDS DOWN" : "SIGNAL CLEAR") :
         WaitingForShip ? "AWAITING SHIP" : flight?.Locked is null ? "SELECT A SHIP" : "TARGET LOCKED";
@@ -219,18 +221,24 @@ public partial class App : IAsyncDisposable
         radio.Replay(flight, immediate, Now);
     }
 
-    private void ToggleTarget()
+    private void HandleEnter(Flight mission)
     {
-        if (flight!.Locked is int locked)
+        var closest = space.Scene.ClosestShip(mission);
+        if (mission.Locked is int locked)
         {
+            if (closest?.Id == locked)
+            {
+                Replay(immediate: true);
+                return;
+            }
             space.Scene.CancelQueuedShots(locked);
-            flight.UnlockTarget();
+            mission.UnlockTarget();
             radio.Released();
         }
-        else if (space.Scene.ClosestShip(flight) is { } ship && flight.LockTarget(ship.Id))
+        else if (closest is not null && mission.LockTarget(closest.Id))
         {
             radio.UnlockAudio();
-            radio.Locked(ship, Now, announce: true);
+            radio.Locked(closest, Now, announce: true);
         }
         else return;
         feedback = Hint;
@@ -253,7 +261,7 @@ public partial class App : IAsyncDisposable
         else if ((onAnswer || onBody) && (key is " " or "Enter" || key == "Tab" && !shift))
         {
             if (repeat) return true;
-            if (key == "Enter") ToggleTarget();
+            if (key == "Enter") HandleEnter(flight);
             else if (key == " " && flight.Locked is not null) Replay(true);
             else
             {

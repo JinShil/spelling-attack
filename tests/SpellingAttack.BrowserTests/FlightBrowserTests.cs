@@ -306,7 +306,7 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
     }
 
     [Theory, MemberData(nameof(Layouts))]
-    public async Task EnterLocksTheNearestShipAndPausesTheAutomaticCycle(string device)
+    public async Task EnterLocksAndReplaysTheNearestShip(string device)
     {
         await using var context = await site.NewContext(device, false);
         var page = await context.NewPageAsync();
@@ -326,6 +326,7 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         await Expect(answer).ToHaveValueAsync("");
         await Expect(page.Locator(".target-mark.locked")).ToBeVisibleAsync();
         await Expect(locked).ToHaveClassAsync(new Regex(@"\bspeaking\b"));
+        await Expect(page.Locator("#enter-label")).ToHaveTextAsync("Replay");
         Assert.Equal(target.Word, await WordHeard(page));
         Assert.Equal(target.Id, (await Saved(page)).Flight!.Locked);
 
@@ -337,9 +338,16 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         await Slots(locked, target.Word, target.Word[..1]);
 
         await page.Keyboard.PressAsync("Enter");
-        await Selecting(page);
-        await Speaker(page, 3, "hat");
+        await Targeting(page);
+        await Expect(locked).ToHaveClassAsync(new Regex(@"\bspeaking\b"));
+        await Slots(locked, target.Word, target.Word[..1]);
+        await Expect(answer).ToHaveValueAsync(target.Word[..1]);
+        Assert.Equal(target.Word, await WordHeard(page));
         Assert.Equal(4, await page.EvaluateAsync<int>("testVoice.calls.length"));
+
+        await page.Keyboard.PressAsync("Enter");
+        Assert.Equal(target.Word, await WordHeard(page));
+        Assert.Equal(5, await page.EvaluateAsync<int>("testVoice.calls.length"));
         Assert.Equal(1, await page.EvaluateAsync<int>("testVoice.maximum"));
     }
 
@@ -460,7 +468,10 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
     {
         await using var context = await site.NewContext(device, false);
         var page = await context.NewPageAsync();
-        var flight = await ResumeWithShips(page, 0, 1, 2);
+        var flight = WithIncomingShips(0, 1, 2);
+        flight.Ships[2] = new Ship(2, 2, progress: .35);
+        await OpenCheckpoint(page, new Pilot { Flight = flight });
+        await Button(page, "Resume mission").ClickAsync();
         var words = flight.Ships.Select(s => s.Word).ToArray();
         var first = words[0];
         var second = words[1];
@@ -474,14 +485,12 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
             await Speaker(page, i % words.Length, words[i % words.Length]);
             await Expect(locked).ToHaveCountAsync(0);
         }
-        await page.Keyboard.PressAsync("Enter");
-        await Targeting(page);
-        await Slots(locked, first);
-        await Slots(page.Locator("#slots"), first);
-        await Expect(answer).ToHaveValueAsync("");
+        await Start(page, first);
+        await Slots(locked, first, first[..1]);
+        await Slots(page.Locator("#slots"), first, first[..1]);
+        await Expect(answer).ToHaveValueAsync(first[..1]);
         await Expect(page.Locator("#space-label")).ToHaveTextAsync("Replay");
         await Expect(page.Locator("#enter-label")).ToHaveTextAsync("Release");
-        await answer.PressAsync(first[..1]);
         var calls = await page.EvaluateAsync<int>("testVoice.calls.length");
         await page.Keyboard.PressAsync("Space");
         Assert.Equal(calls + 1, await page.EvaluateAsync<int>("testVoice.calls.length"));
@@ -1022,7 +1031,10 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
     [Theory, MemberData(nameof(Layouts))]
     public async Task ReducedMotionCentersAllFiveLanesOnTheFirstLockedFrame(string device)
     {
-        var flight = WithIncomingShips(5, 6, 7, 8, 2);
+        var flight = WithIncomingShips(5, 6, 7, 8, 2, 0);
+        var testedShips = flight.Ships.Take(5).ToArray();
+        // Keep a closer ship in range so Enter releases each lock between checks.
+        flight.Ships[^1] = new Ship(0, 5, progress: .35);
         flight.Pending.RemoveRange(flight.Ships.Count, flight.Pending.Count - flight.Ships.Count);
         var pilot = new Pilot { Flight = flight };
         pilot.Settings.ReducedMotion = true;
@@ -1030,13 +1042,18 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         var page = await context.NewPageAsync();
         await OpenCheckpoint(page, pilot);
         await Button(page, "Resume mission").ClickAsync();
-        await Expect(page.Locator(".ship-word")).ToHaveCountAsync(5);
+        await Expect(page.Locator(".ship-word")).ToHaveCountAsync(flight.Ships.Count);
         foreach (var keyboardOpen in new[] { false, true })
         {
-            if (keyboardOpen) await page.SetViewportSizeAsync(390, 355);
-            foreach (var ship in flight.Ships)
+            if (keyboardOpen)
             {
-                if (keyboardOpen || ship.Lane != 0) await page.Keyboard.PressAsync("Tab");
+                await page.SetViewportSizeAsync(390, 355);
+                await page.Keyboard.PressAsync("Tab");
+                await page.Keyboard.PressAsync("Tab");
+            }
+            foreach (var ship in testedShips)
+            {
+                if (ship.Lane != 0) await page.Keyboard.PressAsync("Tab");
                 await Speaker(page, ship.Lane, ship.Word);
                 await page.EvaluateAsync("""
                     () => {
