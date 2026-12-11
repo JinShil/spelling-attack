@@ -28,6 +28,20 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         await page.AddInitScriptAsync($"localStorage.setItem('{PilotSave.Key}', {value})");
         await page.GotoAsync("./");
     }
+    private static Flight WithIncomingShips(params int[] ids)
+    {
+        var order = ids.Concat(Enumerable.Range(0, Vocabulary.Words.Count).Except(ids));
+        var flight = new Flight(Pace.Cadet, order);
+        for (var lane = 1; lane < ids.Length; lane++) flight.Ships.Add(new Ship(ids[lane], lane));
+        return flight;
+    }
+    private static async Task<Flight> ResumeWithShips(IPage page, params int[] ids)
+    {
+        var flight = WithIncomingShips(ids);
+        await OpenCheckpoint(page, new Pilot { Flight = flight });
+        await Button(page, "Resume mission").ClickAsync();
+        return flight;
+    }
     private static async Task Speaker(IPage page, int index, string word)
     {
         var row = Row(page, index);
@@ -60,7 +74,7 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         page.ScreenshotAsync(new() { Path = Path.Combine(PublishedSite.Root, "artifacts", "screenshots", device, name + ".png"), Scale = ScreenshotScale.Css });
 
     [Theory, MemberData(nameof(Layouts))]
-    public async Task StartingShipsSpeakInTurnAndOnlyRevealTypedLetters(string device)
+    public async Task ShipsArriveAndSpeakOneAtATimeAndOnlyRevealTypedLetters(string device)
     {
         await using var context = await site.NewContext(device, false);
         var page = await context.NewPageAsync();
@@ -82,21 +96,23 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         var answer = page.GetByRole(AriaRole.Textbox, new() { Name = "Your spelling" });
         var slots = page.Locator("#slots");
         var locked = page.Locator(".ship-word.locked");
-        var words = (await Saved(page)).Flight!.Ships.Select(s => s.Word).ToArray();
-        await Expect(page.Locator(".ship-word.waiting")).ToHaveCountAsync(words.Length);
+        var flight = (await Saved(page)).Flight!;
+        var word = Assert.Single(flight.Ships).Word;
+        var next = flight.Pending.Select(id => Vocabulary.Words[id]).First(w => w[0] != word[0]);
+        var waiting = page.Locator(".ship-word.waiting");
+        await Expect(waiting).ToHaveCountAsync(1);
         await Expect(page.Locator(".ship-word > span:not(:empty)")).ToHaveCountAsync(0);
         await Expect(answer).ToHaveAccessibleDescriptionAsync("Listen for the incoming words.");
-        for (var i = 0; i < words.Length; i++)
-        {
-            await Speaker(page, i, words[i]);
-            await Expect(locked).ToHaveCountAsync(0);
-            await Expect(answer).ToHaveValueAsync("");
-            if (i == 0) await Screenshot(page, device, "listening");
-            await page.EvaluateAsync("testVoice.finish()");
-        }
+        await Speaker(page, 0, word);
+        await Screenshot(page, device, "listening");
+        await page.EvaluateAsync("testVoice.finish()");
+        await Expect(waiting).ToHaveCountAsync(2, new() { Timeout = 10000 });
+        await Speaker(page, 1, next);
+        await Expect(locked).ToHaveCountAsync(0);
+        await Expect(answer).ToHaveValueAsync("");
+        await page.EvaluateAsync("testVoice.finish()");
         await Expect(page.Locator(".ship-word.speaking")).ToHaveCountAsync(0);
-        Assert.Equal(words.Length, await page.EvaluateAsync<int>("testVoice.calls.length"));
-        var word = words[0];
+        Assert.Equal(2, await page.EvaluateAsync<int>("testVoice.calls.length"));
         await Start(page, word);
         await Slots(slots, word, word[..1]);
         await Slots(locked, word, word[..1]);
@@ -118,8 +134,8 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         await Expect(page.Locator("#clears")).ToHaveTextAsync("1 / 20 cleared");
         await Selecting(page);
         await Expect(answer).ToHaveValueAsync("");
-        await Start(page, words[1]);
-        await Slots(locked, words[1], words[1][..1]);
+        await Start(page, next);
+        await Slots(locked, next, next[..1]);
         Assert.Equal(1, await page.EvaluateAsync<int>("testVoice.maximum"));
         Assert.Empty(errors);
     }
@@ -167,8 +183,8 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         await Task.Delay(80);
         await answer.PressAsync(word[1..2]);
         await Expect(answer).ToHaveValueAsync(word[..2]);
+        await page.WaitForFunctionAsync("laserProbe.shots.length === 2");
 
-        Assert.Equal(2, await page.EvaluateAsync<int>("laserProbe.shots.length"));
         Assert.Equal(0, await page.EvaluateAsync<int>("laserProbe.stops"));
         Assert.Equal(1d, await page.EvaluateAsync<double>("laserProbe.shots[0].rate"));
         Assert.True(await page.EvaluateAsync<bool>("laserProbe.shots[1].overlaps && laserProbe.shots[1].rate > 1"));
@@ -189,8 +205,7 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
     {
         await using var context = await site.NewContext(device, false);
         var page = await context.NewPageAsync();
-        await Launch(page);
-        var ships = (await Saved(page)).Flight!.Ships;
+        var ships = (await ResumeWithShips(page, 0, 1, 2)).Ships;
         var target = ships[1];
         var locked = page.Locator(".ship-word.locked");
         var speaking = page.Locator(".ship-word.speaking");
@@ -220,12 +235,52 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         Assert.Equal(1, await page.EvaluateAsync<int>("testVoice.maximum"));
     }
 
+    [Fact]
+    public async Task AFinishingLaserTakesLongerToReachADistantShip()
+    {
+        await using var context = await site.NewContext("Desktop Chrome", false);
+        var nearDelay = await FireAt(.85);
+        var farDelay = await FireAt(0);
+        Assert.True(nearDelay >= 25, $"The nearby ship exploded after {nearDelay:F0} ms.");
+        Assert.True(farDelay >= nearDelay + 140,
+            $"The distant ship exploded after {farDelay:F0} ms and the nearby ship after {nearDelay:F0} ms.");
+
+        async Task<double> FireAt(double progress)
+        {
+            var page = await context.NewPageAsync();
+            var mission = new Flight(Pace.Cadet, Enumerable.Range(0, Vocabulary.Words.Count));
+            var checkpoint = JsonNode.Parse(PilotSave.Write(new Pilot { Flight = mission }))!;
+            checkpoint["flight"]!["ships"]![0]!["progress"] = progress;
+            await page.AddInitScriptAsync($"localStorage.setItem('{PilotSave.Key}',{JsonSerializer.Serialize(checkpoint.ToJsonString())})");
+            await page.GotoAsync("./");
+            await Expect(page.Locator("#ships")).ToHaveAttributeAsync("data-renderer", "webgl2", new() { Timeout = 20000 });
+            await Button(page, "Resume mission").ClickAsync();
+            var answer = page.Locator("#answer");
+            await answer.EvaluateAsync("""
+                input => input.addEventListener('input', () => {
+                    const firedAt = performance.now();
+                    const observer = new MutationObserver(() => {
+                        if (!document.querySelector('.score-blast')) return;
+                        window.blastDelay = performance.now() - firedAt;
+                        observer.disconnect();
+                    });
+                    observer.observe(document.querySelector('.universe'), {childList:true, subtree:true});
+                }, { capture:true, once:true })
+                """);
+            await answer.FillAsync(mission.Ships[0].Word);
+            await Expect(page.Locator(".fireball")).ToBeVisibleAsync();
+            var delay = await page.EvaluateAsync<double>("blastDelay");
+            await page.CloseAsync();
+            return delay;
+        }
+    }
+
     [Theory, MemberData(nameof(Layouts))]
     public async Task ClearingATargetLetsTheBlastPlayBeforeTheClosestShipSpeaks(string device)
     {
         await using var context = await site.NewContext(device, false);
         var page = await context.NewPageAsync();
-        var flight = new Flight(Pace.Cadet, Enumerable.Range(0, 20));
+        var flight = WithIncomingShips(0, 1, 2);
         var data = JsonNode.Parse(PilotSave.Write(new Pilot { Flight = flight }))!;
         data["flight"]!["ships"]![2]!["progress"] = .45;
         await page.AddInitScriptAsync($"localStorage.setItem('{PilotSave.Key}',{JsonSerializer.Serialize(data.ToJsonString())})");
@@ -264,8 +319,7 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
     {
         await using var context = await site.NewContext(device, false);
         var page = await context.NewPageAsync();
-        await Launch(page);
-        var flight = (await Saved(page)).Flight!;
+        var flight = await ResumeWithShips(page, 0, 1, 2);
         var words = flight.Ships.Select(s => s.Word).ToArray();
         var first = words[0];
         var second = words[1];
@@ -331,8 +385,7 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
     {
         await using var context = await site.NewContext(device, false);
         var page = await context.NewPageAsync();
-        await Launch(page);
-        var ships = (await Saved(page)).Flight!.Ships;
+        var ships = (await ResumeWithShips(page, 0, 1)).Ships;
         var word = ships[0].Word;
         var other = ships[1].Word;
         var replay = Button(page, "Hear word again");
@@ -380,7 +433,7 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         var page = await context.NewPageAsync();
         await page.AddInitScriptAsync($"localStorage.setItem('{PilotSave.LegacyKey}', '{{\"list\":[\"unlisted\"]}}')");
         await Launch(page);
-        var word = (await Saved(page)).Flight!.Ships[1].Word;
+        var word = Assert.Single((await Saved(page)).Flight!.Ships).Word;
         await Start(page, word);
         await Button(page, "Pause flight").ClickAsync();
         await Button(page, "Return to hangar").ClickAsync();
@@ -413,7 +466,6 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
             var word = await TargetSpeaker(page);
             words.Add(word);
             await Expect(page.Locator(".ship-word.locked.speaking")).ToHaveCountAsync(0);
-            await Expect(page.Locator("#wave")).ToHaveTextAsync($"{1 + i / 5:00} / 04");
             if (i == 0) await page.Locator("#answer").FillAsync("z");
             await page.Locator("#answer").FillAsync(word);
             await Expect(page.Locator("#clears")).ToHaveTextAsync($"{i + 1} / 20 cleared");
@@ -545,7 +597,7 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         await Button(page, "Return to hangar").ClickAsync();
         var breached = await page.EvaluateAsync<int>("""
             key => {
-                const data = JSON.parse(localStorage.getItem(key)), ship = data.flight.ships[1];
+                const data = JSON.parse(localStorage.getItem(key)), ship = data.flight.ships[0];
                 ship.progress = .995;
                 data.flight.shields = 1;
                 localStorage.setItem(key,JSON.stringify(data));
@@ -645,9 +697,7 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
     {
         await using var context = await site.NewContext("Desktop Chrome", false);
         var page = await context.NewPageAsync();
-        int[] firstWave = [5, 6, 7, 8, 2];
-        var order = firstWave.Concat(Enumerable.Range(0, Vocabulary.Words.Count).Except(firstWave));
-        await OpenCheckpoint(page, new Pilot { Flight = new Flight(Pace.Cadet, order), Pace = Pace.Cadet });
+        await OpenCheckpoint(page, new Pilot { Flight = WithIncomingShips(5, 6, 7), Pace = Pace.Cadet });
         await Expect(page.Locator("#ships")).ToHaveAttributeAsync("data-renderer", "webgl2", new() { Timeout = 20000 });
         // Observe the model matrices actually submitted to Three.js, independently of the Blazor HUD.
         await page.EvaluateAsync("""
@@ -658,6 +708,15 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
                 Mesh.prototype.onBeforeRender = function(renderer, scene, camera, ...args) {
                     previous.call(this, renderer, scene, camera, ...args);
                     if (!document.querySelector('#reticle')) return;
+                    const tint = this.geometry.attributes.tint;
+                    if (tint && window.firstLaserSightError === undefined) {
+                        for (let i = 0; i < this.geometry.drawRange.count; i += 6) {
+                            if (Math.abs(tint.getX(i) - 201/255) < .0001 && tint.getY(i) === 1 && tint.getZ(i) === 1) {
+                                window.firstLaserSightError = sightError('right');
+                                break;
+                            }
+                        }
+                    }
                     let hull = this;
                     while (hull.parent && hull.parent !== scene) hull = hull.parent;
                     if (hull.name !== 'Exterior' && hull.name !== 'Distant') return;
@@ -684,7 +743,7 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         await Speaker(page, 1, left);
         await page.WaitForFunctionAsync("() => projectedHulls.left && projectedHulls.right && sightError('left') > 80");
         Assert.InRange(await page.EvaluateAsync<double>("Math.hypot(cameraHeading[0], cameraHeading[1])"), 0, .00001);
-        Assert.True(await page.EvaluateAsync<double>("projectedHulls.left.z") < -35);
+        Assert.True(await page.EvaluateAsync<double>("projectedHulls.left.z") < -65);
         Assert.InRange(await page.EvaluateAsync<double>("Math.min(...Object.values(projectedHulls).map(hull => hull.facing))"), .99, 1.00001);
         var initialRight = await page.EvaluateAsync<double>("projectedHulls.right.x");
         await page.Keyboard.PressAsync("Enter");
@@ -705,6 +764,8 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         await page.Keyboard.PressAsync("Enter");
         await page.Locator("#answer").PressAsync(right[..1]);
         await Slots(page.Locator(".ship-word.locked"), right, right[..1]);
+        await page.WaitForFunctionAsync("window.firstLaserSightError !== undefined");
+        Assert.InRange(await page.EvaluateAsync<double>("firstLaserSightError"), 0, 3);
         await page.WaitForFunctionAsync("() => sightError('right') <= 3");
         await page.SetViewportSizeAsync(390, 355);
         await page.WaitForFunctionAsync("() => sightError('right') <= 3 && document.querySelector('#reticle').getBoundingClientRect().right < 390");
@@ -724,7 +785,7 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
     [Theory, MemberData(nameof(Layouts))]
     public async Task ReducedMotionCentersAllFiveLanesOnTheFirstLockedFrame(string device)
     {
-        var flight = new Flight(Pace.Cadet, [5, 6, 7, 8, 2, 3, 4, 14, 15, 13]);
+        var flight = WithIncomingShips(5, 6, 7, 8, 2);
         var pilot = new Pilot { Flight = flight, Pace = Pace.Cadet };
         pilot.Settings.ReducedMotion = true;
         await using var context = await site.NewContext(device, false);
@@ -773,13 +834,14 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         var page = await context.NewPageAsync();
         await page.RouteAsync("**/fleet/kanara.glb", route => route.AbortAsync());
         await Launch(page);
-        var word = (await Saved(page)).Flight!.Ships.Single(s => s.Lane == 1).Word;
+        var word = Assert.Single((await Saved(page)).Flight!.Ships).Word;
         await Start(page, word);
         await Expect(page.Locator("#ships")).ToHaveAttributeAsync("data-renderer", "software-3d");
         await page.WaitForFunctionAsync("""
             () => {
-                const target = document.querySelector('.target-mark.locked').getBoundingClientRect();
-                const sight = document.querySelector('#reticle').getBoundingClientRect();
+                const target = document.querySelector('.target-mark.locked')?.getBoundingClientRect();
+                const sight = document.querySelector('#reticle')?.getBoundingClientRect();
+                if (!target || !sight) return false;
                 return Math.hypot(target.x+target.width/2-sight.x-sight.width/2,
                     target.y+target.height/2-sight.y-sight.height/2) <= 3;
             }

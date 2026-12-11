@@ -18,6 +18,7 @@ internal sealed class SpaceScene
     internal readonly record struct Trail(Vector3 From, Vector3 To, int Color, float Opacity, float Width);
     internal readonly record struct Fireball(Vector2 Center, double Radius, double Opacity);
     internal readonly record struct ScorePopup(Vector2 Center, double Radius, double Progress, long Score);
+    internal readonly record struct Destruction(long Points, long Chain);
     private sealed class Particle(Vector3 at, Vector3 velocity, double life, int color, float width = .037f)
     {
         public Vector3 At = at;
@@ -27,30 +28,35 @@ internal sealed class SpaceScene
         public readonly int Color = color;
         public readonly float Width = width;
     }
-    private sealed class Bolt(Ship target, int barrel, Vector3 impact, Vector3? from)
+    private sealed class Bolt(Ship target, int letterIndex, Destruction? destruction)
     {
         public readonly Ship Target = target;
-        public readonly int Barrel = barrel;
-        public readonly Vector3 Impact = impact;
-        public Vector3? From = from;
-        public double Life = .22;
+        public readonly int LetterIndex = letterIndex;
+        public readonly Destruction? Destruction = destruction;
+        public Vector3? From;
+        public double Elapsed;
     }
     private sealed record Blast(ModelPose Pose, Ship Ship, long? Score) { public double Elapsed; }
 
     private static readonly (Vector3 Entry, Vector3 Impact, float Bank)[] Lanes = [
-        (V(.7, 3.2, 46), V(-.01, .05, 4.55), 0),
-        (V(-16, 4.1, 50), V(-.95, .10, 4.7), -.12f),
-        (V(16, 2.1, 50), V(.95, -.04, 4.7), .12f),
-        (V(-9.1, 10.5, 55), V(-.43, .48, 4.95), -.21f),
-        (V(9.1, 10.5, 55), V(.43, .48, 4.95), .21f)];
+        (V(1.1, 5.1, 74), V(-.01, .05, 4.55), 0),
+        (V(-26, 6.6, 80), V(-.95, .10, 4.7), -.12f),
+        (V(26, 3.4, 80), V(.95, -.04, 4.7), .12f),
+        (V(-14.6, 16.8, 88), V(-.43, .48, 4.95), -.21f),
+        (V(14.6, 16.8, 88), V(.43, .48, 4.95), .21f)];
     private static readonly (Vector3 At, float Size)[] Rocks = [
         (V(-12, -2, 33), 1.45f), (V(11, 4.5, 42), 1.1f), (V(6.8, -3.2, 23), .69f),
         (V(-6.8, 4.6, 51), 1.6f), (V(18, -1.2, 48), 2.3f), (V(-14, 1, 47), .81f)];
     private static readonly Vector3[] Dust = Enumerable.Range(0, 72).Select(i =>
         V(Math.Cos(i * 2.399963) * (3 + i * 31 % 41), Math.Sin(i * 2.399963) * (3 + i * 17 % 27), i * 13.7 % 80)).ToArray();
+    private static readonly (double TipOffset, double TipY, double HeelOffset)[] GunPairs =
+        [(.305, .76, .45), (.17, .71, .265)];
     internal static readonly Vector3 Planet = new(80, 50, 180);
     internal const float PlanetRadius = 50;
     private const double TurnSeconds = .3;
+    private const double BoltSpeed = 120;
+    private const double MinBoltSeconds = .075;
+    private const float BoltLength = 5;
     private const double BlastSeconds = .86;
     private const double ScoreSeconds = .65;
 
@@ -58,7 +64,7 @@ internal sealed class SpaceScene
     private readonly List<Particle> particles = [];
     private readonly List<Blast> blasts = [];
     private readonly List<Area> occupied = [];
-    private readonly ModelPose[] guns = new ModelPose[2];
+    private readonly ModelPose[] guns = new ModelPose[GunPairs.Length * 2];
     private Ship? cameraTarget, restoredLock, flashShip;
     private Vector3 heading = Vector3.UnitZ, turnFrom = Vector3.UnitZ, idleHeading = Vector3.UnitZ;
     private double turnTime = TurnSeconds, flash;
@@ -66,7 +72,9 @@ internal sealed class SpaceScene
 
     public Camera Camera { get; private set; }
     public bool InFlight { get; private set; }
-    public bool HasExplosion => blasts.Count > 0;
+    public bool HasCombatEffects => bolts.Count > 0 || blasts.Count > 0;
+    public event Action<int>? LaserFired;
+    public event Action<long>? TargetExploded;
     public double Age { get; private set; }
     public List<ModelPose> Objects { get; } = [];
     public List<Label> Labels { get; } = [];
@@ -97,27 +105,18 @@ internal sealed class SpaceScene
             Update(new Camera(Camera.Width, Camera.Height), 0, flight, null, false, false);
     }
 
-    public void Shoot(Ship ship)
-    {
-        var at = Raider(ship).At;
-        Vector3? from = guns[muzzle].Size > 0 ? MuzzlePosition(muzzle) : null;
-        bolts.Add(new(ship, muzzle, at, from));
-        muzzle = 1 - muzzle;
-        flash = .16;
-        flashShip = ship;
-        Burst(at, 6, 2.5, 0x73edff);
-    }
+    public void QueueShot(Ship ship, int letterIndex, Destruction? destruction = null) =>
+        bolts.Add(new(ship, letterIndex, destruction));
+
+    public void CancelQueuedShots(int shipId) => bolts.RemoveAll(bolt => bolt.From is null && bolt.Target.Id == shipId);
 
     private Vector3 MuzzlePosition(int barrel) => guns[barrel].ToWorld(new(0, 0, .75f));
 
-    public void Destroy(Ship ship, long points)
+    public void HitShield(Ship ship)
     {
-        var target = Raider(ship);
-        idleHeading = Vector3.Normalize(target.At);
-        Explode(target, ship, points);
+        bolts.RemoveAll(bolt => bolt.Target == ship);
+        Explode(Raider(ship), ship, null);
     }
-
-    public void HitShield(Ship ship) => Explode(Raider(ship), ship, null);
 
     private void Explode(ModelPose pose, Ship ship, long? score)
     {
@@ -148,7 +147,7 @@ internal sealed class SpaceScene
         return new(1 + ship.Id % 3, at, basis, 2.03f, flashShip == ship ? (float)(flash / .16) : 0);
     }
 
-    private void Aim(Camera viewport, Ship? target, double dt, bool reduced)
+    private bool Aim(Camera viewport, Ship? target, double dt, bool reduced)
     {
         var desired = target is null ? idleHeading : Vector3.Normalize(Raider(target).At);
         if (target != cameraTarget)
@@ -173,13 +172,15 @@ internal sealed class SpaceScene
             heading = Vector3.Normalize(Vector3.Transform(turnFrom, turn));
         }
         Camera = new(viewport.Width, viewport.Height, heading);
-        if (!reduced && blasts.FindLast(blast => blast.Score is null) is { } collision)
+        if (!reduced && blasts.FindLast(blast => blast.Score is null && blast.Elapsed < .23) is { } collision)
         {
             var side = collision.Ship.Lane == 0 ? collision.Ship.Id % 2 * 2 - 1 : Math.Sign(collision.Pose.At.X);
-            var kick = (float)Math.Max(0, 1 - collision.Elapsed / .23);
+            var kick = (float)(1 - collision.Elapsed / .23);
             var direction = Vector3.UnitY * .044f - Camera.Right * (.019f * side);
             Camera = new(viewport.Width, viewport.Height, Vector3.Normalize(heading + direction * (kick * kick)));
+            return false;
         }
+        return turnTime == TurnSeconds;
     }
 
     public void Update(Camera viewport, double dt, Flight? flight, Ship? radio, bool speaking, bool reduced)
@@ -189,13 +190,21 @@ internal sealed class SpaceScene
         Objects.Clear();
         Labels.Clear();
         Trails.Clear();
-        Aim(viewport, flight?.Ships.Find(s => s.Id == flight.Locked), dt, reduced);
+        // A completed word can release the lock before its shots have launched.
+        var target = bolts.Find(bolt => bolt.From is null)?.Target ?? flight?.Ships.Find(s => s.Id == flight.Locked);
+        var aligned = Aim(viewport, target, dt, reduced);
         Asteroids();
         if (flight is null) Showcase();
         else
         {
+            Cockpit();
+            UpdateBolts(dt, aligned ? target : null);
+            // Keep the hull in view until the finishing bolt arrives.
+            foreach (var bolt in bolts)
+                if (bolt.Destruction is not null) Objects.Add(Raider(bolt.Target));
             foreach (var ship in flight.Ships)
             {
+                if (bolts.Exists(bolt => bolt.Destruction is not null && bolt.Target.Lane == ship.Lane)) continue;
                 var pose = Raider(ship);
                 Objects.Add(pose);
                 var locked = flight.Locked == ship.Id;
@@ -203,9 +212,8 @@ internal sealed class SpaceScene
                     locked, ship == radio, ship == radio && speaking));
             }
             PlaceWordRows();
-            Cockpit();
         }
-        Effects(dt, flight);
+        Effects(dt);
         DrawBlasts(dt, flight, reduced);
         flash = Math.Max(0, flash - dt);
     }
@@ -338,9 +346,10 @@ internal sealed class SpaceScene
         Objects.Add(new(Models.ForedeckId, Camera.Anchor(.5, .89, 1.95), basis, scale * .81f, 0));
         for (var i = 0; i < guns.Length; i++)
         {
-            var hand = i * 2 - 1;
-            var tip = Camera.Anchor(.5 + hand * .255, .735, 2.23);
-            var heel = Camera.Anchor(.5 + hand * .405, .977, 1.24);
+            var (tipOffset, tipY, heelOffset) = GunPairs[i / 2];
+            var hand = i % 2 == 0 ? -1 : 1;
+            var tip = Camera.Anchor(.5 + hand * tipOffset, tipY, 2.23);
+            var heel = Camera.Anchor(.5 + hand * heelOffset, .977, 1.55);
             var direction = Vector3.Normalize(tip - heel);
             var mount = new Camera(Camera.Width, Camera.Height, direction).Basis;
             guns[i] = new(Models.GunId, (tip + heel) / 2, mount, Vector3.Distance(tip, heel) / 1.5f, 0);
@@ -355,7 +364,55 @@ internal sealed class SpaceScene
             Math.Max(20, Math.Min(Camera.Width * .22f, Camera.Height * .17f)));
     }
 
-    private void Effects(double dt, Flight? flight)
+    private void UpdateBolts(double dt, Ship? aimedAt)
+    {
+        for (var i = 0; i < bolts.Count;)
+        {
+            var bolt = bolts[i];
+            if (bolt.From is not Vector3 from)
+            {
+                if (dt > 0 && bolt.Target == aimedAt)
+                {
+                    bolt.From = MuzzlePosition(muzzle);
+                    muzzle = (muzzle + 1) % guns.Length;
+                    if (bolt.Destruction is not null) idleHeading = heading;
+                    LaserFired?.Invoke(bolt.LetterIndex);
+                }
+                i++;
+                continue;
+            }
+            var target = Raider(bolt.Target);
+            // Use the same range for all barrels so shots land in firing order.
+            var travelTime = Math.Max(MinBoltSeconds, target.At.Length() / BoltSpeed);
+            bolt.Elapsed += dt;
+            var head = (float)Math.Min(1, bolt.Elapsed / travelTime);
+            var tail = Math.Max(0, head - BoltLength / Vector3.Distance(from, target.At));
+            var a = Vector3.Lerp(from, target.At, tail);
+            var b = Vector3.Lerp(from, target.At, head);
+            Trails.Add(new(a, b, 0x279dff, .52f, .093f));
+            Trails.Add(new(a, b, 0xc9ffff, 1, .024f));
+            if (bolt.Elapsed < travelTime)
+            {
+                i++;
+                continue;
+            }
+
+            bolts.RemoveAt(i);
+            if (bolt.Destruction is { } destruction)
+            {
+                Explode(target, bolt.Target, destruction.Points);
+                TargetExploded?.Invoke(destruction.Chain);
+            }
+            else
+            {
+                flash = .16;
+                flashShip = bolt.Target;
+                Burst(target.At, 6, 2.5, 0x73edff);
+            }
+        }
+    }
+
+    private void Effects(double dt)
     {
         foreach (var star in Dust)
         {
@@ -364,18 +421,6 @@ internal sealed class SpaceScene
             if (Vector3.Dot(at, Camera.Forward) > 1)
                 Trails.Add(new(at, at + V(0, 0, InFlight ? .42 : .07), 0xcbe5ff, .37f, .012f));
         }
-        foreach (var bolt in bolts)
-        {
-            var from = bolt.From ??= MuzzlePosition(bolt.Barrel);
-            var to = flight?.Ships.Contains(bolt.Target) == true ? Raider(bolt.Target).At : bolt.Impact;
-            var t = 1 - bolt.Life / .22;
-            var a = Vector3.Lerp(from, to, (float)Math.Clamp(t * 1.45 - .36, 0, .98));
-            var b = Vector3.Lerp(from, to, (float)Math.Clamp(t * 1.45 + .065, 0, 1));
-            Trails.Add(new(a, b, 0x279dff, .52f, .093f));
-            Trails.Add(new(a, b, 0xc9ffff, 1, .024f));
-            bolt.Life -= dt;
-        }
-        bolts.RemoveAll(b => b.Life <= 0);
         foreach (var particle in particles)
         {
             var from = particle.At;

@@ -35,9 +35,9 @@ public readonly record struct Shot(ShotKind Kind, Ship? Target = null);
 
 public sealed class Flight
 {
-    public const int WaveSize = 5;
     public const int MaxShields = 3;
-    public static int WaveCount => Vocabulary.Words.Count / WaveSize;
+    internal const int LaneCount = 5;
+    internal const double MaxSpawnInterval = 5;
 
     public Pace Pace { get; set; }
     public List<int> Pending { get; }
@@ -50,18 +50,16 @@ public sealed class Flight
     public List<int> Mistakes { get; } = [];
     public string Prefix { get; internal set; } = "";
     public bool Clean { get; internal set; } = true;
+    public double SecondsUntilSpawn { get; internal set; }
 
     [JsonIgnore] public int Cleared => Vocabulary.Words.Count - Pending.Count;
-    [JsonIgnore] public int Wave => Math.Min(WaveCount, 1 + Cleared / WaveSize);
     [JsonIgnore] public bool IsFlying => Shields > 0 && Pending.Count > 0;
-    internal int WordsLeftInWave => WaveSize - Cleared % WaveSize;
-    internal int Capacity => Math.Min(WaveSize, 2 + Wave);
 
     public Flight(Pace pace, IEnumerable<int> pending)
     {
         Pace = pace;
         Pending = [.. pending];
-        FillFormation();
+        SpawnShip();
     }
 
     public static Flight NewMission(Pace pace = Pace.Pilot, Random? random = null)
@@ -73,20 +71,19 @@ public sealed class Flight
 
     public double TimeLimit(Ship ship)
     {
-        var seconds = Pace switch { Pace.Cadet => 19, Pace.Pilot => 13, _ => 8.5 };
-        return seconds + ship.Word.Length * .85 - (Wave - 1) * .75 + ship.Lane * 3;
+        var seconds = Pace switch { Pace.Cadet => 23, Pace.Pilot => 17, _ => 12.5 };
+        return seconds + ship.Word.Length * .85 + ship.Lane * 3;
     }
 
-    private void FillFormation()
+    private void SpawnShip()
     {
-        foreach (var id in Pending.Take(WordsLeftInWave))
-        {
-            if (Ships.Count == Capacity) break;
-            if (Ships.Any(s => s.Word[0] == Vocabulary.Words[id][0])) continue;
-            var lane = 0;
-            while (Ships.Any(s => s.Lane == lane)) lane++;
-            Ships.Add(new Ship(id, lane));
-        }
+        if (!IsFlying || Ships.Count >= LaneCount) return;
+        var id = Pending.FirstOrDefault(id => Ships.All(s => s.Word[0] != Vocabulary.Words[id][0]), -1);
+        if (id < 0) return;
+        var lane = 0;
+        while (Ships.Any(s => s.Lane == lane)) lane++;
+        Ships.Add(new Ship(id, lane));
+        SecondsUntilSpawn = Pace switch { Pace.Cadet => MaxSpawnInterval, Pace.Pilot => 4, _ => 3 };
     }
 
     public bool LockTarget(int id)
@@ -119,7 +116,7 @@ public sealed class Flight
     {
         Ships.Remove(ship);
         if (ship.Id == Locked) UnlockTarget();
-        if (IsFlying) FillFormation();
+        if (Ships.Count == 0) SpawnShip();
     }
 
     public Shot Fire(char letter)
@@ -146,7 +143,8 @@ public sealed class Flight
 
     public IReadOnlyList<Ship> Advance(double seconds)
     {
-        if (!IsFlying) return [];
+        if (!IsFlying || seconds <= 0) return [];
+        SecondsUntilSpawn = Math.Max(0, SecondsUntilSpawn - seconds);
         List<(Ship Ship, double Remaining)>? arrivals = null;
         foreach (var ship in Ships)
         {
@@ -155,21 +153,22 @@ public sealed class Flight
             ship.Progress = Math.Min(1, ship.Progress + seconds / duration);
             if (ship.Progress >= 1) (arrivals ??= []).Add((ship, remaining));
         }
-        if (arrivals is null) return [];
-
-        var impacts = new List<Ship>();
-        foreach (var (ship, _) in arrivals.OrderBy(a => a.Remaining))
+        List<Ship>? impacts = null;
+        if (arrivals is not null)
         {
-            Miss(ship);
-            var lastInWave = WordsLeftInWave - 1;
-            Pending.Remove(ship.Id);
-            Pending.Insert(lastInWave, ship.Id);
-            impacts.Add(ship);
-            Shields--;
-            Depart(ship);
-            if (Shields == 0) break;
+            impacts = [];
+            foreach (var (ship, _) in arrivals.OrderBy(a => a.Remaining))
+            {
+                Miss(ship);
+                Pending.Remove(ship.Id);
+                Pending.Add(ship.Id);
+                impacts.Add(ship);
+                Shields--;
+                Depart(ship);
+                if (Shields == 0) break;
+            }
         }
-        return impacts;
+        if (SecondsUntilSpawn == 0) SpawnShip();
+        return impacts is null ? [] : impacts;
     }
-
 }

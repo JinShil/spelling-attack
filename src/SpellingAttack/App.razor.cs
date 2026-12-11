@@ -52,6 +52,8 @@ public partial class App : IAsyncDisposable
                 browser.Invoke<string?>("readStorage", PilotSave.LegacyKey), browser.Invoke<bool>("prefersReducedMotion"));
             radio = new(browser, pilot.Settings);
             space.Initialize(browser);
+            space.Scene.LaserFired += index => radio.PlayEffect(Effect.Shot, index);
+            space.Scene.TargetExploded += chain => radio.TargetExploded(chain, Now);
             reference = DotNetObjectReference.Create(this);
             browser.InvokeVoid("connect", reference);
             radio.Mix();
@@ -115,7 +117,7 @@ public partial class App : IAsyncDisposable
         radio.Reset();
         space.Reset(flight);
         UpdateRange();
-        Announce(practice ? "Practice flight" : $"Wave {flight!.Wave:00}");
+        Announce(practice ? "Practice flight" : "Mission started");
         radio.Next(flight!, Now);
     }
 
@@ -165,7 +167,6 @@ public partial class App : IAsyncDisposable
         var additions = value.StartsWith(flight.Prefix, StringComparison.Ordinal) ? value.AsSpan(flight.Prefix.Length) : value.AsSpan();
         foreach (var letter in additions)
         {
-            var wave = flight.Wave;
             var index = flight.Prefix.Length;
             var score = flight.Score;
             var shot = flight.Fire(letter);
@@ -178,26 +179,24 @@ public partial class App : IAsyncDisposable
                 break;
             }
             var target = shot.Target!;
-            radio.PlayEffect(Effect.Shot, index);
-            space.Scene.Shoot(target);
             if (shot.Kind == ShotKind.Destroyed)
             {
-                TargetCleared(flight, target, flight.Score - score, wave);
+                space.Scene.QueueShot(target, index, new(flight.Score - score, flight.Chain));
+                TargetCleared(flight, target);
                 break;
             }
+            space.Scene.QueueShot(target, index);
             toastUntil = 0;
-            if (index == 0) { radio.Locked(target); feedback = SpellHint; }
-            else feedback = "Direct hit!";
+            if (index == 0) radio.Locked(target);
+            feedback = SpellHint;
         }
         Checkpoint();
         StateHasChanged();
         return Answer;
     }
 
-    private void TargetCleared(Flight mission, Ship target, long points, int previousWave)
+    private void TargetCleared(Flight mission, Ship target)
     {
-        space.Scene.Destroy(target, points);
-        radio.PlayEffect(Effect.Explode, mission.Chain);
         UpdateRange();
         if (!mission.IsFlying)
         {
@@ -208,11 +207,6 @@ public partial class App : IAsyncDisposable
         }
         radio.DropDeparted(mission, Now, cleared: true);
         Toast("Target cleared!");
-        if (!practice && mission.Wave > previousWave)
-        {
-            Announce($"Wave {mission.Wave:00}");
-            radio.PlayEffect(Effect.Wave);
-        }
     }
 
     private void Replay(bool immediate)
@@ -225,7 +219,12 @@ public partial class App : IAsyncDisposable
 
     private void ToggleTarget()
     {
-        if (flight!.Locked is not null) { flight.UnlockTarget(); radio.Released(); }
+        if (flight!.Locked is int locked)
+        {
+            space.Scene.CancelQueuedShots(locked);
+            flight.UnlockTarget();
+            radio.Released();
+        }
         else if (radio.Highlighted is { } ship && flight.LockTarget(ship.Id)) radio.Locked(ship);
         else return;
         feedback = Hint;
@@ -375,7 +374,7 @@ public partial class App : IAsyncDisposable
             if (!flight.IsFlying)
             {
                 endDelay -= dt;
-                if (endDelay <= 0 && !space.Scene.HasExplosion) { Finish(); StateHasChanged(); }
+                if (endDelay <= 0 && !space.Scene.HasCombatEffects) { Finish(); StateHasChanged(); }
             }
             else if (radio.TimedOut(now)) { OpenDialog(Dialog.Audio); StateHasChanged(); }
             else

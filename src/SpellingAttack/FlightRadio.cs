@@ -41,7 +41,6 @@ internal sealed class FlightRadio(IJSInProcessObjectReference browser, SoundSett
         {
             Effect.Wrong => [145],
             Effect.Impact => [110, 63],
-            Effect.Wave => [440, 660, 880],
             Effect.Win => [440, 554, 660, 880, 1109],
             _ => []
         };
@@ -49,6 +48,13 @@ internal sealed class FlightRadio(IJSInProcessObjectReference browser, SoundSett
         for (var i = 0; i < notes.Length; i++)
             browser.InvokeVoid("tone", notes[i], notes[i] * (impact ? .42 : 1), i * (effect == Effect.Win ? .12 : .075),
                 impact ? .32 : .19, impact);
+    }
+
+    public void TargetExploded(long chain, double now)
+    {
+        if (settings.Effects == 0) return;
+        PlayEffect(Effect.Explode, chain);
+        blastQuietUntil = now + ExplosionAnnouncementDelay;
     }
 
     private void Stop()
@@ -175,4 +181,4 @@ internal sealed class FlightRadio(IJSInProcessObjectReference browser, SoundSett
     }
 }
 
-internal enum Effect { Shot, Wrong, Impact, Explode, Wave, Win }
+internal enum Effect { Shot, Wrong, Impact, Explode, Win }

@@ -31,7 +31,7 @@ public sealed class FlightTests
         var b = Flight.NewMission(random: new Random(78));
         Assert.NotEqual(a.Pending.ToArray(), b.Pending.ToArray());
         Assert.Equal(Enumerable.Range(0, 20), a.Pending.Order());
-        Assert.True(a.Ships.Count > 1);
+        Assert.Equal(a.Pending[0], Assert.Single(a.Ships).Id);
     }
 
     [Fact]
@@ -57,30 +57,53 @@ public sealed class FlightTests
     public void InitialLocksOneVisibleTargetAndMissesPreserveProgress()
     {
         var flight = Ordered();
-        Assert.Equal([0, 1, 2], flight.Ships.Select(s => s.Id));
+        var lead = Assert.Single(flight.Ships);
         Assert.Equal(ShotKind.Ignored, flight.Fire(' ').Kind);
         Assert.Equal(ShotKind.Miss, flight.Fire('h').Kind);
         Assert.Null(flight.Locked);
         Assert.Empty(flight.Mistakes);
-        Assert.Equal(new Shot(ShotKind.Hit, flight.Ships[1]), flight.Fire('D'));
+        Assert.Equal(new Shot(ShotKind.Hit, lead), flight.Fire('C'));
         Assert.Equal(ShotKind.Miss, flight.Fire('s').Kind);
         Assert.Equal(ShotKind.Miss, flight.Fire('z').Kind);
-        Assert.Equal("d", flight.Prefix);
+        Assert.Equal("c", flight.Prefix);
         Assert.Equal(3, flight.Shields);
-        Assert.Equal([1], flight.Mistakes);
+        Assert.Equal([0], flight.Mistakes);
         Spell(flight);
         Assert.Equal((1, 0L, 130L, "", true), (flight.Cleared, flight.Chain, flight.Score, flight.Prefix, flight.Clean));
         Assert.Null(flight.Locked);
-        Assert.Equal([0, 2, 4], flight.Ships.Select(s => s.Id));
-        Spell(flight, 0);
-        Assert.Equal([2, 4, 3], flight.Ships.Select(s => s.Id));
+        var next = Assert.Single(flight.Ships);
+        Assert.Equal(1, next.Id);
+        Assert.Equal(0, next.Progress);
     }
 
     [Fact]
-    public void BreachedShipReturnsWithinItsWaveAndOtherLocksSurvive()
+    public void ShipsEnterOneAtATimeUntilTheLanesFill()
+    {
+        var flight = new Flight(Pace.Cadet, Enumerable.Range(0, Vocabulary.Words.Count));
+        flight.Advance(4.5);
+        Assert.Single(flight.Ships);
+        flight.Advance(.5);
+        Assert.Equal([0, 1], flight.Ships.Select(s => s.Id));
+        Assert.Equal(0, flight.Ships[^1].Progress);
+        for (var count = 3; count <= 5; count++)
+        {
+            flight.Advance(5);
+            Assert.Equal(count, flight.Ships.Count);
+        }
+        Assert.Equal([0, 1, 2, 4, 5], flight.Ships.Select(s => s.Id));
+        flight.Advance(2);
+        Spell(flight, 4);
+        Assert.Equal(4, flight.Ships.Count);
+        flight.Advance(3);
+        Assert.Equal([0, 1, 2, 5, 6], flight.Ships.Select(s => s.Id));
+        Assert.Equal(0, flight.Ships[^1].Progress);
+    }
+
+    [Fact]
+    public void BreachedShipReturnsAtTheEndOfTheQueueAndOtherLocksSurvive()
     {
         var flight = Ordered();
-        Spell(flight, 2);
+        flight.Advance(4);
         var fast = flight.Ships[0];
         var slow = flight.Ships[1];
         flight.Fire(slow.Word[0]);
@@ -88,10 +111,10 @@ public sealed class FlightTests
         var before = slow.Progress;
         Assert.True(fast.Progress > before && before > 0);
         Assert.Equal([fast], flight.Advance((1 - fast.Progress) * flight.TimeLimit(fast) + .01));
-        Assert.Equal((2, 0L, 1, slow.Id, slow.Word[..1]), (flight.Shields, flight.Chain, flight.Cleared, flight.Locked, flight.Prefix));
+        Assert.Equal((2, 0L, 0, slow.Id, slow.Word[..1]), (flight.Shields, flight.Chain, flight.Cleared, flight.Locked, flight.Prefix));
         Assert.InRange(slow.Progress, before, 1);
-        Assert.Equal([1, 3, 4, fast.Id], flight.Pending.Take(4));
-        foreach (var id in new[] { 1, 3, 4 }) Spell(flight, id);
+        Assert.Equal(Enumerable.Range(1, 19).Append(fast.Id), flight.Pending);
+        while (flight.Pending.Count > 1) Spell(flight);
         Assert.Equal(fast.Id, Assert.Single(flight.Ships).Id);
         Assert.Equal(fast.Id, Assert.Single(flight.Advance(30)).Id);
         flight.Fire(fast.Word[0]);
@@ -104,25 +127,19 @@ public sealed class FlightTests
     }
 
     [Fact]
-    public void TwentyKillsClearFourWavesWithABonusCappedAtFive()
+    public void TwentyKillsClearTheMissionWithABonusCappedAtFive()
     {
         var flight = Flight.NewMission();
         var heard = new HashSet<int>();
-        var times = new List<double>();
         for (var i = 0; i < 20; i++)
         {
             Assert.True(flight.IsFlying);
-            Assert.Equal(1 + i / 5, flight.Wave);
-            Assert.True(flight.Ships.Count <= 5 - i % 5);
-            Assert.Equal(flight.Ships.Count, flight.Ships.Select(s => s.Word[0]).Distinct().Count());
-            var ship = flight.Ships[0];
-            if (i % 5 == 0) times.Add(flight.TimeLimit(ship) - ship.Word.Length * .85);
+            var ship = Assert.Single(flight.Ships);
             var before = flight.Score;
             Assert.True(heard.Add(ship.Id));
             Spell(flight);
             Assert.Equal(100 * Math.Min(5, i + 1) + ship.Word.Length * 10, flight.Score - before);
         }
-        Assert.Equal(times.OrderDescending(), times);
         Assert.Equal(20, flight.BestChain);
         Assert.Equal(20, flight.Cleared);
         Assert.False(flight.IsFlying);
@@ -142,6 +159,7 @@ public sealed class FlightTests
         Assert.True(pilot.Settings.ReducedMotion);
         Assert.Null(pilot.Flight);
         var f = pilot.Flight = Ordered();
+        f.Advance(4);
         f.Advance(1);
         Assert.True(f.LockTarget(1));
         void RoundTrip()
@@ -155,6 +173,10 @@ public sealed class FlightTests
 
         var data = JsonNode.Parse(PilotSave.Write(pilot))!;
         var saved = data["flight"]!.AsObject();
+        saved.Remove("secondsUntilSpawn");
+        var oldSave = PilotSave.Read(data.ToJsonString(), null, false).Flight!;
+        Assert.Equal(f.Ships.Select(s => (s.Lane, s.Progress)), oldSave.Ships.Select(s => (s.Lane, s.Progress)));
+        Assert.Equal(f.Locked, oldSave.Locked);
         saved.Remove("ships");
         saved.Remove("locked");
         saved["prefix"] = "ca";
@@ -162,21 +184,22 @@ public sealed class FlightTests
         var restored = PilotSave.Read(data.ToJsonString(), null, false).Flight!;
         Assert.Equal(0, restored.Locked);
         Assert.Equal("ca", restored.Prefix);
-        Assert.Equal([.5, 0, 0], restored.Ships.Select(s => s.Progress));
+        Assert.Equal(.5, Assert.Single(restored.Ships).Progress);
     }
 
     [Fact]
-    public void InvalidCheckpointsCannotIntroduceUnlistedWordsOrInvalidFormations()
+    public void InvalidCheckpointsCannotIntroduceUnlistedWordsOrInvalidShips()
     {
         var flight = Ordered();
+        flight.Advance(4);
         flight.Fire('d');
         var json = PilotSave.Write(new Pilot { Flight = flight, Best = 130 });
         Action<JsonNode>[] corrupt =
         [
             f => f["pending"]![0] = 32, f => f["pending"] = new JsonArray(1,1),
-            f => f["prefix"] = "outside", f => f["locked"] = 3, f => f["ships"]![1]!["id"] = 3,
+            f => f["prefix"] = "outside", f => f["locked"] = 3, f => f["ships"]![1]!["id"] = 20,
             f => f["ships"]![1]!["lane"] = 0, f => f["ships"]![1]!["progress"] = 1,
-            f => f["shields"] = 0, f => f["clean"] = null
+            f => f["shields"] = 0, f => f["clean"] = null, f => f["secondsUntilSpawn"] = -1
         ];
         foreach (var change in corrupt)
         {

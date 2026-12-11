@@ -109,6 +109,12 @@ public static class PilotSave
             Clean = clean
         };
         flight.Mistakes.AddRange(mistakes);
+        var spawn = Field(data, "secondsUntilSpawn");
+        if (spawn.ValueKind != JsonValueKind.Undefined)
+        {
+            if (Number(spawn) is not double seconds || seconds is < 0 or > Flight.MaxSpawnInterval) return null;
+            flight.SecondsUntilSpawn = seconds;
+        }
         var ships = Field(data, "ships");
         if (ships.ValueKind == JsonValueKind.Undefined)
         {
@@ -122,7 +128,7 @@ public static class PilotSave
         }
         else
         {
-            if (!RestoreFormation(flight, ships)) return null;
+            if (!RestoreShips(flight, ships)) return null;
             var locked = Field(data, "locked");
             if (locked.ValueKind != JsonValueKind.Null)
             {
@@ -136,15 +142,14 @@ public static class PilotSave
         return word != flight.Prefix && word.StartsWith(flight.Prefix, StringComparison.Ordinal) ? flight : null;
     }
 
-    private static bool RestoreFormation(Flight flight, JsonElement ships)
+    private static bool RestoreShips(Flight flight, JsonElement ships)
     {
-        if (ships.ValueKind != JsonValueKind.Array || ships.GetArrayLength() != flight.Ships.Count) return false;
-        var wave = flight.Pending.Take(flight.WordsLeftInWave).ToHashSet();
+        if (ships.ValueKind != JsonValueKind.Array || ships.GetArrayLength() is < 1 or > Flight.LaneCount) return false;
         flight.Ships.Clear();
         foreach (var ship in ships.EnumerateArray())
         {
-            if (Count(Field(ship, "id")) is not long id || id >= Vocabulary.Words.Count || !wave.Contains((int)id) ||
-                Count(Field(ship, "lane")) is not long lane || lane >= flight.Capacity ||
+            if (Count(Field(ship, "id")) is not long id || id >= Vocabulary.Words.Count || !flight.Pending.Contains((int)id) ||
+                Count(Field(ship, "lane")) is not long lane || lane >= Flight.LaneCount ||
                 Number(Field(ship, "progress")) is not double progress || progress is < 0 or >= 1 ||
                 flight.Ships.Any(s => s.Lane == lane || s.Word[0] == Vocabulary.Words[(int)id][0])) return false;
             flight.Ships.Add(new Ship((int)id, (int)lane, progress));
