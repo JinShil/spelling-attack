@@ -118,8 +118,102 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         Assert.Empty(errors);
     }
 
+    [Fact]
+    public async Task CorrectLettersLayerLasersAndTheFinalLetterPlaysTheExplosion()
+    {
+        await using var context = await site.NewContext("Desktop Chrome", false);
+        var page = await context.NewPageAsync();
+        await page.AddInitScriptAsync("""
+            (() => {
+                const probe = window.laserProbe = { decoded: 0, shots: [], stops: 0 };
+                const recordings = new WeakSet();
+                const decode = AudioContext.prototype.decodeAudioData;
+                AudioContext.prototype.decodeAudioData = async function (...args) {
+                    const buffer = await decode.apply(this, args);
+                    recordings.add(buffer);
+                    probe.context = this;
+                    probe.decoded++;
+                    return buffer;
+                };
+                const playing = new Set();
+                let laser;
+                const start = AudioBufferSourceNode.prototype.start;
+                AudioBufferSourceNode.prototype.start = function (...args) {
+                    laser ??= this.buffer;
+                    probe.shots.push({ overlaps: playing.size > 0, rate: this.playbackRate.value,
+                        recorded: recordings.has(this.buffer), laser: this.buffer === laser });
+                    playing.add(this);
+                    this.addEventListener('ended', () => playing.delete(this), { once: true });
+                    return start.apply(this, args);
+                };
+                const stop = AudioBufferSourceNode.prototype.stop;
+                AudioBufferSourceNode.prototype.stop = function (...args) {
+                    if (playing.has(this)) probe.stops++;
+                    return stop.apply(this, args);
+                };
+            })();
+            """);
+        await Launch(page);
+        await page.WaitForFunctionAsync("laserProbe.decoded >= 2 && laserProbe.context.state === 'running'");
+        var word = await WordHeard(page);
+        var answer = page.Locator("#answer");
+        await answer.PressAsync(word[..1]);
+        await Task.Delay(80);
+        await answer.PressAsync(word[1..2]);
+        await Expect(answer).ToHaveValueAsync(word[..2]);
+
+        Assert.Equal(2, await page.EvaluateAsync<int>("laserProbe.shots.length"));
+        Assert.Equal(0, await page.EvaluateAsync<int>("laserProbe.stops"));
+        Assert.Equal(1d, await page.EvaluateAsync<double>("laserProbe.shots[0].rate"));
+        Assert.True(await page.EvaluateAsync<bool>("laserProbe.shots[1].overlaps && laserProbe.shots[1].rate > 1"));
+
+        await answer.FillAsync(word);
+        await Expect(page.Locator("#clears")).ToHaveTextAsync("1 / 20 cleared");
+        Assert.Equal(word.Length + 1, await page.EvaluateAsync<int>("laserProbe.shots.length"));
+        Assert.True(await page.EvaluateAsync<bool>("""
+            laserProbe.shots.every(shot => shot.recorded) &&
+            laserProbe.shots.slice(0, -1).every(shot => shot.laser) && !laserProbe.shots.at(-1).laser
+            """));
+    }
+
     [Theory, MemberData(nameof(Layouts))]
-    public async Task ClearingATargetGivesTheClosestShipTheNextTransmission(string device)
+    public async Task FirstShotLocksTheTargetAndPausesAutomaticAnnouncements(string device)
+    {
+        await using var context = await site.NewContext(device, false);
+        var page = await context.NewPageAsync();
+        await Launch(page);
+        var ships = (await Saved(page)).Flight!.Ships;
+        var target = ships[1];
+        var locked = page.Locator(".ship-word.locked");
+        var speaking = page.Locator(".ship-word.speaking");
+        await Speaker(page, 0, ships[0].Word);
+
+        await Start(page, target.Word);
+        await Slots(locked, target.Word, target.Word[..1]);
+        await Expect(page.Locator(".target-mark.locked")).ToBeVisibleAsync();
+        await Expect(locked).ToHaveClassAsync(new Regex(@"\bspeaking\b"));
+        Assert.Equal(target.Word, await WordHeard(page));
+        Assert.Equal(target.Id, (await Saved(page)).Flight!.Locked);
+
+        await page.EvaluateAsync("testVoice.finish()");
+        await Expect(speaking).ToHaveCountAsync(0);
+        await Task.Delay(450);
+        Assert.Equal(2, await page.EvaluateAsync<int>("testVoice.calls.length"));
+        await Slots(locked, target.Word, target.Word[..1]);
+
+        await page.Keyboard.PressAsync("Enter");
+        await Selecting(page);
+        await Speaker(page, 0, ships[0].Word);
+
+        await Start(page, target.Word);
+        await Slots(locked, target.Word, target.Word[..1]);
+        await Expect(speaking).ToHaveCountAsync(0);
+        Assert.Equal(3, await page.EvaluateAsync<int>("testVoice.calls.length"));
+        Assert.Equal(1, await page.EvaluateAsync<int>("testVoice.maximum"));
+    }
+
+    [Theory, MemberData(nameof(Layouts))]
+    public async Task ClearingATargetLetsTheBlastPlayBeforeTheClosestShipSpeaks(string device)
     {
         await using var context = await site.NewContext(device, false);
         var page = await context.NewPageAsync();
@@ -137,11 +231,23 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         await Expect(page.Locator(".ship-word.speaking")).ToHaveCountAsync(0);
         await page.Keyboard.PressAsync("Space");
         await Speaker(page, 0, "cat");
-        await page.Locator("#answer").FillAsync("dog");
+        var answer = page.Locator("#answer");
+        await answer.EvaluateAsync("""
+            input => {
+                input.addEventListener('input', () => window.finalInputAt = performance.now(), { capture: true, once: true });
+                const play = Audio.prototype.play;
+                Audio.prototype.play = function () {
+                    window.nextTransmissionAt = performance.now();
+                    return play.call(this);
+                };
+            }
+            """);
+        await answer.FillAsync("dog");
         await Expect(page.Locator("#clears")).ToHaveTextAsync("1 / 20 cleared");
-        await Speaker(page, 0, "cat");
-        await page.EvaluateAsync("testVoice.finish()");
+        await Selecting(page);
         await Speaker(page, 1, "sun");
+        var delay = await page.EvaluateAsync<double>("nextTransmissionAt - finalInputAt");
+        Assert.True(delay >= 900, $"The next transmission began {delay:F0} ms after the final input.");
         Assert.Equal(1, await page.EvaluateAsync<int>("testVoice.maximum"));
     }
 
@@ -219,16 +325,18 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         var page = await context.NewPageAsync();
         await Launch(page);
         var ships = (await Saved(page)).Flight!.Ships;
-        var first = ships[0].Word;
-        var word = ships[1].Word;
+        var word = ships[0].Word;
+        var other = ships[1].Word;
         var replay = Button(page, "Hear word again");
         var locked = page.Locator(".ship-word.locked.speaking");
-        await Speaker(page, 0, first);
+        await Speaker(page, 0, word);
         await Start(page, word);
+        await page.Keyboard.PressAsync("Tab");
+        await Speaker(page, 1, other);
         await Expect(replay).ToBeEnabledAsync();
         await replay.ClickAsync();
         await Expect(replay).ToBeDisabledAsync();
-        await Speaker(page, 0, first);
+        await Speaker(page, 1, other);
         var range = page.Locator("#range-fill");
         var approaching = await range.GetAttributeAsync("style");
         await Expect(range).Not.ToHaveAttributeAsync("style", approaching!);

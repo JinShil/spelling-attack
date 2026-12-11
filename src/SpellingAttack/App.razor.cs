@@ -178,15 +178,15 @@ public partial class App : IAsyncDisposable
                 break;
             }
             var target = shot.Target!;
-            space.Scene.Shoot(target);
             radio.PlayEffect(Effect.Shot, index);
+            space.Scene.Shoot(target);
             if (shot.Kind == ShotKind.Destroyed)
             {
                 TargetCleared(flight, target, flight.Score - score, wave);
                 break;
             }
             toastUntil = 0;
-            if (index == 0) { radio.Locked(); feedback = SpellHint; }
+            if (index == 0) { radio.Locked(target); feedback = SpellHint; }
             else feedback = "Direct hit!";
         }
         Checkpoint();
@@ -226,7 +226,7 @@ public partial class App : IAsyncDisposable
     private void ToggleTarget()
     {
         if (flight!.Locked is not null) { flight.UnlockTarget(); radio.Released(); }
-        else if (radio.Highlighted is { } ship && flight.LockTarget(ship.Id)) radio.Locked();
+        else if (radio.Highlighted is { } ship && flight.LockTarget(ship.Id)) radio.Locked(ship);
         else return;
         feedback = Hint;
         toastUntil = 0;

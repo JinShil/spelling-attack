@@ -5,13 +5,14 @@ namespace SpellingAttack;
 
 internal sealed class FlightRadio(IJSInProcessObjectReference browser, SoundSettings settings)
 {
+    private const double ExplosionAnnouncementDelay = 1;
     private sealed record Cue(Ship Ship, bool Replay, bool Reload = false);
     private readonly HashSet<Ship> heard = [];
     private Cue? current, interrupted;
     private Ship? queued;
     private bool browsing, announceClosest;
     private int token;
-    private double deadline, nextCue;
+    private double deadline, nextCue, blastQuietUntil;
     public Ship? Highlighted { get; private set; }
     public bool Speaking { get; private set; }
     public bool HoldsApproach => current is not null && (!Speaking || current.Replay);
@@ -27,24 +28,27 @@ internal sealed class FlightRadio(IJSInProcessObjectReference browser, SoundSett
 
     public void Mix() => browser.InvokeVoid("setLevels", settings.Voice / 100, settings.Effects / 100 * (Speaking ? .13 : .7));
 
-    public void PlayEffect(Effect effect, long streak = 0)
+    public void PlayEffect(Effect effect, long pitchStep = 0)
     {
         if (settings.Effects == 0) return;
+        if (effect is Effect.Shot or Effect.Explode)
+        {
+            browser.InvokeVoid(effect == Effect.Shot ? "playLaser" : "playExplosion", pitchStep);
+            return;
+        }
+
         double[] notes = effect switch
         {
-            Effect.Shot => [1040 + streak * 95],
             Effect.Wrong => [145],
             Effect.Impact => [110, 63],
-            Effect.Explode => [138, 400 + Math.Min(5, streak) * 90],
             Effect.Wave => [440, 660, 880],
             Effect.Win => [440, 554, 660, 880, 1109],
             _ => []
         };
-        var sweep = effect switch { Effect.Shot => .26, Effect.Impact or Effect.Explode => .42, _ => 1 };
-        var duration = effect switch { Effect.Shot => .11, Effect.Impact or Effect.Explode => .32, _ => .19 };
+        var impact = effect == Effect.Impact;
         for (var i = 0; i < notes.Length; i++)
-            browser.InvokeVoid("tone", notes[i], notes[i] * sweep, i * (effect == Effect.Win ? .12 : .075), duration,
-                effect == Effect.Impact || effect == Effect.Explode && i == 0);
+            browser.InvokeVoid("tone", notes[i], notes[i] * (impact ? .42 : 1), i * (effect == Effect.Win ? .12 : .075),
+                impact ? .32 : .19, impact);
     }
 
     private void Stop()
@@ -62,7 +66,7 @@ internal sealed class FlightRadio(IJSInProcessObjectReference browser, SoundSett
         Highlighted = queued = null;
         interrupted = null;
         browsing = announceClosest = false;
-        nextCue = 0;
+        nextCue = blastQuietUntil = 0;
     }
 
     public void Suspend(bool reload)
@@ -108,10 +112,11 @@ internal sealed class FlightRadio(IJSInProcessObjectReference browser, SoundSett
         var requested = queued;
         queued = null;
         if (requested is not null && flight.Ships.Contains(requested)) { Speak(new(requested, true), now); return; }
-        if (now < nextCue) return;
+        if (now < nextCue || now < blastQuietUntil) return;
 
+        var locked = flight.Locked;
         Ship? ship;
-        if (announceClosest)
+        if (announceClosest && locked is null)
         {
             announceClosest = false;
             ship = flight.Ships.MaxBy(s => s.Progress);
@@ -119,8 +124,7 @@ internal sealed class FlightRadio(IJSInProcessObjectReference browser, SoundSett
         else
         {
             if (browsing) return;
-            ship = flight.Ships.Find(s => s.Id == flight.Locked && !heard.Contains(s)) ??
-                flight.Ships.Find(s => !heard.Contains(s));
+            ship = flight.Ships.Find(s => (locked is null || s.Id == locked) && !heard.Contains(s));
         }
         if (ship is not null) Speak(new(ship, false), now);
     }
@@ -130,7 +134,11 @@ internal sealed class FlightRadio(IJSInProcessObjectReference browser, SoundSett
         if (Highlighted is not null && !flight.Ships.Contains(Highlighted)) { Highlighted = null; browsing = false; }
         if (queued is not null && !flight.Ships.Contains(queued)) queued = null;
         if (current is not null && !flight.Ships.Contains(current.Ship)) { Stop(); nextCue = now + .35; }
-        if (cleared) announceClosest = flight.Ships.MaxBy(s => s.Progress) != current?.Ship;
+        if (cleared)
+        {
+            if (settings.Effects > 0) blastQuietUntil = now + ExplosionAnnouncementDelay;
+            announceClosest = flight.Ships.MaxBy(s => s.Progress) != current?.Ship;
+        }
     }
 
     public void Cycle(Flight flight, double now)
@@ -152,8 +160,19 @@ internal sealed class FlightRadio(IJSInProcessObjectReference browser, SoundSett
         else { queued = ship; Next(flight, now); }
     }
 
-    public void Locked() => browsing = false;
-    public void Released() => queued = null;
+    public void Locked(Ship ship)
+    {
+        if (current is not null && current.Ship != ship) Stop();
+        Highlighted = ship;
+        browsing = announceClosest = false;
+        nextCue = 0;
+    }
+
+    public void Released()
+    {
+        queued = null;
+        browsing = false;
+    }
 }
 
 internal enum Effect { Shot, Wrong, Impact, Explode, Wave, Win }
