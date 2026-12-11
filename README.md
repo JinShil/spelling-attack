@@ -1,13 +1,13 @@
 # Orbital Intercept
 
-Orbital Intercept is a first-person 3D spelling arcade game. Launch the Kestrel and listen as the incoming ships take turns speaking. Press Enter to lock onto the highlighted ship or type its first letter. The cockpit turns to keep that ship in the center of the gunsight. Each correct letter fires a laser, and the last letter destroys the target.
+Orbital Intercept is a first-person 3D spelling arcade game. Launch the Kestrel and listen as the incoming ships take turns speaking. Start spelling the word you hear to lock on, or press Enter to lock onto the nearest ship and hear its word. The cockpit turns to keep that ship in the center of the gunsight. Each correct letter fires a laser, and the last letter destroys the target.
 
 [Play Spelling Attack on GitHub Pages](https://jinshil.github.io/spelling-attack/)
 
 ## Playing
 
-- Each mission shuffles the same 20 simple English words. The first ship starts far out, and more ships enter one at a time during the approach. Cadet, Pilot and Ace change the time between arrivals and the time you have to spell each word.
-- Ships announce their words one at a time. Ships that are approaching have different first letters, and their slots start blank. A gold highlight shows who is speaking. Tab plays the next ship’s word. Space also cycles ships when you’re unlocked. Enter locks onto the highlighted ship.
+- Each mission shuffles the same 20 simple English words. The first ship starts far out, and more ships enter one at a time on a randomized 3–5 second timer.
+- Ships take turns announcing their words while you’re unlocked. Typing the first letter of a word the ship is saying or just finished saying locks on and fires the first shot. If both words start with the same letter, the current speaker gets the lock. Enter locks onto the nearest ship and plays its word. Tab or Space skips to the next ship while you’re unlocked.
 - Locking on pauses automatic announcements. While locked on, Space immediately restarts your target’s word and keeps the letters you’ve typed. Enter releases the lock and clears the partial spelling. The Replay button repeats your target’s word after the current transmission.
 - Finish spelling the selected word to destroy the ship. The closest remaining ship gets the next turn to speak. Correct letters fill the ship’s spaces and the matching spaces in the typing panel. A wrong letter breaks the clean streak and keeps the letters already filled. Clean streaks increase the score bonus up to five times.
 - A ship that reaches the interceptor costs one of three shields. Its word goes to the end of the queue for another pass. Spell all 20 to clear the sector.
@@ -48,7 +48,7 @@ The browser tests publish the Release app, serve it under `/spelling-attack/`, a
 
 The C# flight rules, vocabulary and checkpoint reader live in `src/SpellingAttack.Core/`. The reader accepts existing browser saves, including older checkpoints that tracked only the lead ship. The Blazor flight view computes the ships’ world positions, cockpit heading, gun mounts and HUD projections from the same scene. A lock turns the camera over 300 ms. Reduced motion aligns the view immediately.
 
-The game serves one 24 kHz mono PCM WAV per word. A single audio player handles announcements and replays. Ships keep approaching during announcements. A requested replay pauses the approach until the recording ends.
+The game serves one 24 kHz mono PCM WAV per word. A single audio player handles announcements and replays. Ships keep approaching during both.
 
 Three.js renders four locally bundled Pioneer spacecraft, the orbiting scenery and the lasers in WebGL2. The Canvas renderer uses the same camera and simplified geometry during loading or graphics context loss. Ship models, textures and the renderer are included in the ordinary .NET publish output.
 

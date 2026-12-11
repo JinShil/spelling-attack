@@ -12,9 +12,8 @@ public partial class App : IAsyncDisposable
 {
     private enum Dialog { Help, Settings, Pause, Audio, Results }
     private enum Focus { Answer, Launch }
-    private const string SelectHint = "Type the word’s first letter or press Enter.";
+    private const string SelectHint = "Type the word’s first letter or press Enter for the nearest ship.";
     private const string SpellHint = "Spell the target’s word.";
-    private static readonly (Pace Pace, string Speed)[] Paces = [(Pace.Cadet, "Relaxed"), (Pace.Pilot, "Standard"), (Pace.Ace, "Fast")];
 
     [Inject] private IJSRuntime JS { get; set; } = null!;
     private IJSInProcessObjectReference browser = null!;
@@ -38,8 +37,9 @@ public partial class App : IAsyncDisposable
     private string Answer => flight?.Prefix is { Length: > 0 } prefix ? prefix : lastWord;
     private int AnswerLength => flight?.Locked is int id ? Vocabulary.Words[id].Length : Math.Max(1, lastWord.Length);
     private string Hint => flight?.Locked is null ? SelectHint : SpellHint;
+    private bool WaitingForShip => flight is { IsFlying: true, Ships.Count: 0 };
     private string SignalLabel => flight is { IsFlying: false } ? (flight.Shields == 0 ? "SHIELDS DOWN" : "SIGNAL CLEAR") :
-        flight?.Locked is null ? "SELECT A SHIP" : "TARGET LOCKED";
+        WaitingForShip ? "AWAITING SHIP" : flight?.Locked is null ? "SELECT A SHIP" : "TARGET LOCKED";
     private string MissClass => misses == 0 ? "" : misses % 2 == 0 ? "miss-again" : "miss";
     private static string Score(long value) => value.ToString("N0", CultureInfo.InvariantCulture);
 
@@ -53,6 +53,7 @@ public partial class App : IAsyncDisposable
             radio = new(browser, pilot.Settings);
             space.Initialize(browser);
             space.Scene.LaserFired += index => radio.PlayEffect(Effect.Shot, index);
+            space.Scene.ReturnFireHit += () => radio.PlayEffect(Effect.Explode);
             space.Scene.TargetExploded += chain => radio.TargetExploded(chain, Now);
             reference = DotNetObjectReference.Create(this);
             browser.InvokeVoid("connect", reference);
@@ -77,19 +78,13 @@ public partial class App : IAsyncDisposable
     }
 
     private void Save() => browser.InvokeVoid("writeStorage", PilotSave.Key, PilotSave.Write(pilot));
-    private void SetPace(Pace pace)
-    {
-        pilot.Pace = pace;
-        if (pilot.Flight is not null) pilot.Flight.Pace = pace;
-        Save();
-    }
     private void ChangeSettings() { radio.Mix(); Save(); }
 
     private void Launch(bool resume)
     {
         practice = false;
         result = null;
-        flight = resume && pilot.Flight is not null ? pilot.Flight : Flight.NewMission(pilot.Pace);
+        flight = resume && pilot.Flight is not null ? pilot.Flight : Flight.NewMission();
         pilot.Flight = flight;
         Save();
         StartFlight();
@@ -100,7 +95,7 @@ public partial class App : IAsyncDisposable
         if (result?.Mistakes is not { Count: > 0 } words) return;
         practice = true;
         practiceSize = words.Count;
-        flight = new Flight(Pace.Cadet, words);
+        flight = Flight.NewPractice(words);
         StartFlight();
     }
 
@@ -167,6 +162,13 @@ public partial class App : IAsyncDisposable
         var additions = value.StartsWith(flight.Prefix, StringComparison.Ordinal) ? value.AsSpan(flight.Prefix.Length) : value.AsSpan();
         foreach (var letter in additions)
         {
+            if (flight.Locked is null)
+            {
+                if (!char.IsAsciiLetter(letter)) continue;
+                var now = Now;
+                if (radio.MatchFirstLetter(letter, now) is not { } speaker || !flight.LockTarget(speaker.Id)) return Answer;
+                radio.Locked(speaker, now);
+            }
             var index = flight.Prefix.Length;
             var score = flight.Score;
             var shot = flight.Fire(letter);
@@ -174,8 +176,9 @@ public partial class App : IAsyncDisposable
             if (shot.Kind == ShotKind.Miss)
             {
                 misses++;
+                space.Scene.ReturnFire(shot.Target!);
                 radio.PlayEffect(Effect.Wrong);
-                Toast(flight.Locked is null ? "Try the first letter of a word you heard." : "Try that letter again.");
+                Toast("Try that letter again.");
                 break;
             }
             var target = shot.Target!;
@@ -187,7 +190,6 @@ public partial class App : IAsyncDisposable
             }
             space.Scene.QueueShot(target, index);
             toastUntil = 0;
-            if (index == 0) radio.Locked(target);
             feedback = SpellHint;
         }
         Checkpoint();
@@ -225,7 +227,11 @@ public partial class App : IAsyncDisposable
             flight.UnlockTarget();
             radio.Released();
         }
-        else if (radio.Highlighted is { } ship && flight.LockTarget(ship.Id)) radio.Locked(ship);
+        else if (space.Scene.ClosestShip(flight) is { } ship && flight.LockTarget(ship.Id))
+        {
+            radio.UnlockAudio();
+            radio.Locked(ship, Now, announce: true);
+        }
         else return;
         feedback = Hint;
         toastUntil = 0;

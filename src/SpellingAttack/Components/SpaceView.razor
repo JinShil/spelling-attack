@@ -40,7 +40,7 @@
             var r = label.Radius;
             <div class="target-mark @(label.Locked ? "locked" : "") @(label.Speaking ? "speaking" : "")" data-lane="@label.Ship.Lane"
                  style="@($"left:{label.Point.X-r:F1}px;top:{label.Point.Y-r*.74:F1}px;width:{2*r:F1}px;height:{2*r*.74:F1}px")">
-                <b>@(label.Locked ? (label.Speaking ? "LOCKED · SPEAKING" : "TARGET LOCK") : (label.Speaking ? "SPEAKING" : "ENTER TO LOCK"))</b>
+                <b>@(label.Locked ? (label.Speaking ? "LOCKED · SPEAKING" : "TARGET LOCK") : (label.Speaking ? "SPEAKING" : "RADIO CONTACT"))</b>
             </div>
         }
     }

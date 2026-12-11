@@ -36,14 +36,15 @@ internal sealed class SpaceScene
         public Vector3? From;
         public double Elapsed;
     }
+    private sealed record EnemyBolt(Vector3 From, Vector3 To, double TravelTime, int Side) { public double Elapsed; }
     private sealed record Blast(ModelPose Pose, Ship Ship, long? Score) { public double Elapsed; }
 
-    private static readonly (Vector3 Entry, Vector3 Impact, float Bank)[] Lanes = [
-        (V(1.1, 5.1, 74), V(-.01, .05, 4.55), 0),
-        (V(-26, 6.6, 80), V(-.95, .10, 4.7), -.12f),
-        (V(26, 3.4, 80), V(.95, -.04, 4.7), .12f),
-        (V(-14.6, 16.8, 88), V(-.43, .48, 4.95), -.21f),
-        (V(14.6, 16.8, 88), V(.43, .48, 4.95), .21f)];
+    private static readonly (Vector3 Entry, float ImpactDepth, float Bank)[] Lanes = [
+        (V(1.1, 5.1, 74), 4.55f, 0),
+        (V(-26, 6.6, 80), 4.7f, -.12f),
+        (V(26, 3.4, 80), 4.7f, .12f),
+        (V(-14.6, 16.8, 88), 4.95f, -.21f),
+        (V(14.6, 16.8, 88), 4.95f, .21f)];
     private static readonly (Vector3 At, float Size)[] Rocks = [
         (V(-12, -2, 33), 1.45f), (V(11, 4.5, 42), 1.1f), (V(6.8, -3.2, 23), .69f),
         (V(-6.8, 4.6, 51), 1.6f), (V(18, -1.2, 48), 2.3f), (V(-14, 1, 47), .81f)];
@@ -57,23 +58,31 @@ internal sealed class SpaceScene
     private const double BoltSpeed = 120;
     private const double MinBoltSeconds = .075;
     private const float BoltLength = 5;
+    private const double EnemyBoltSpeed = 100;
+    private const double MinEnemyBoltSeconds = .18;
+    private const double ShieldJoltSeconds = .23;
+    private const double ShieldFlashSeconds = .48;
     private const double BlastSeconds = .86;
     private const double ScoreSeconds = .65;
 
     private readonly List<Bolt> bolts = [];
+    private readonly List<EnemyBolt> enemyBolts = [];
     private readonly List<Particle> particles = [];
     private readonly List<Blast> blasts = [];
     private readonly List<Area> occupied = [];
+    private readonly Dictionary<Ship, Vector3> entryPoints = [];
     private readonly ModelPose[] guns = new ModelPose[GunPairs.Length * 2];
     private Ship? cameraTarget, restoredLock, flashShip;
     private Vector3 heading = Vector3.UnitZ, turnFrom = Vector3.UnitZ, idleHeading = Vector3.UnitZ;
-    private double turnTime = TurnSeconds, flash;
-    private int muzzle;
+    private Camera entryView = new(1440, 900);
+    private double turnTime = TurnSeconds, flash, shieldImpactAge = ShieldFlashSeconds;
+    private int muzzle, shieldImpactSide;
 
     public Camera Camera { get; private set; }
     public bool InFlight { get; private set; }
-    public bool HasCombatEffects => bolts.Count > 0 || blasts.Count > 0;
+    public bool HasCombatEffects => bolts.Count > 0 || enemyBolts.Count > 0 || blasts.Count > 0 || shieldImpactAge < ShieldFlashSeconds;
     public event Action<int>? LaserFired;
+    public event Action? ReturnFireHit;
     public event Action<long>? TargetExploded;
     public double Age { get; private set; }
     public List<ModelPose> Objects { get; } = [];
@@ -88,7 +97,9 @@ internal sealed class SpaceScene
     {
         particles.Clear();
         bolts.Clear();
+        enemyBolts.Clear();
         blasts.Clear();
+        entryPoints.Clear();
         Labels.Clear();
         Trails.Clear();
         Fireballs.Clear();
@@ -98,6 +109,7 @@ internal sealed class SpaceScene
         restoredLock = flight?.Ships.Find(s => s.Id == flight.Locked);
         heading = turnFrom = idleHeading = Vector3.UnitZ;
         turnTime = TurnSeconds;
+        shieldImpactAge = ShieldFlashSeconds;
         ShieldFlash = flash = Age = 0;
         muzzle = 0;
         // Input can arrive between launch and the next animation frame.
@@ -108,14 +120,35 @@ internal sealed class SpaceScene
     public void QueueShot(Ship ship, int letterIndex, Destruction? destruction = null) =>
         bolts.Add(new(ship, letterIndex, destruction));
 
+    public void ReturnFire(Ship ship)
+    {
+        var raider = Raider(ship);
+        var side = ship.Id % 2 * 2 - 1;
+        var from = raider.ToWorld(V(.32 * side, .025, .63));
+        // Aim at the canopy so the incoming laser crosses the player's view in a head-on lock.
+        var sight = new Camera(entryView.Width, entryView.Height, Vector3.Normalize(raider.At));
+        var to = sight.Anchor(.5 + .19 * side, .62, 1.45);
+        enemyBolts.Add(new(from, to, Math.Max(MinEnemyBoltSeconds, Vector3.Distance(from, to) / EnemyBoltSpeed), side));
+    }
+
     public void CancelQueuedShots(int shipId) => bolts.RemoveAll(bolt => bolt.From is null && bolt.Target.Id == shipId);
+
+    public Ship? ClosestShip(Flight flight) => flight.Ships.MinBy(ship => Raider(ship).At.LengthSquared());
 
     private Vector3 MuzzlePosition(int barrel) => guns[barrel].ToWorld(new(0, 0, .75f));
 
     public void HitShield(Ship ship)
     {
         bolts.RemoveAll(bolt => bolt.Target == ship);
-        Explode(Raider(ship), ship, null);
+        var raider = Raider(ship);
+        StrikeShield(ship.Lane == 0 ? ship.Id % 2 * 2 - 1 : Math.Sign(raider.At.X));
+        Explode(raider, ship, null);
+    }
+
+    private void StrikeShield(int side)
+    {
+        shieldImpactAge = 0;
+        shieldImpactSide = side;
     }
 
     private void Explode(ModelPose pose, Ship ship, long? score)
@@ -136,19 +169,53 @@ internal sealed class SpaceScene
         }
     }
 
+    private Vector3 EntryPoint(Ship ship, Vector3 fallback)
+    {
+        if (ship.Entry is not int cell) return fallback;
+        if (entryPoints.TryGetValue(ship, out var entry)) return entry;
+
+        // Choose the entry point from the viewport once so resizing cannot change the ship's course.
+        var column = cell * 3 % Flight.EntryColumns;
+        var row = cell % Flight.EntryRows;
+        var x = .10 + .80 * (column + .25 + ship.Id % 5 * .125) / Flight.EntryColumns;
+        var top = Math.Clamp(96 / entryView.Height, .22f, .39f);
+        var bottom = Math.Clamp(1 - 115 / entryView.Height, .58f, .69f);
+        var y = top + (bottom - top) * (row + .25 + ship.Id / 5 / 6.0) / Flight.EntryRows;
+        entry = entryView.Anchor(x, y, fallback.Z);
+        entryPoints.Add(ship, entry);
+        return entry;
+    }
+
     private ModelPose Raider(Ship ship)
     {
-        var (entry, impact, bank) = Lanes[ship.Lane];
+        var (fallback, impactDepth, bank) = Lanes[ship.Lane % Lanes.Length];
+        var entry = EntryPoint(ship, fallback);
+        // The player is at the origin. The shield intercepts the ship along that line.
+        var impact = entry * (impactDepth / entry.Z);
         var at = Vector3.Lerp(entry, impact, (float)ship.Progress);
-        var forward = Vector3.Normalize(impact - entry);
+        var forward = -Vector3.Normalize(entry);
         var pitch = -MathF.Asin(forward.Y);
         var yaw = MathF.Atan2(forward.X, forward.Z);
         var basis = Matrix4x4.CreateRotationZ(bank) * Matrix4x4.CreateRotationX(pitch) * Matrix4x4.CreateRotationY(yaw);
         return new(1 + ship.Id % 3, at, basis, 2.03f, flashShip == ship ? (float)(flash / .16) : 0);
     }
 
-    private bool Aim(Camera viewport, Ship? target, double dt, bool reduced)
+    private bool Aim(Camera viewport, Ship? target, Ship? radio, double dt, bool reduced)
     {
+        if (target is null && radio is { Entry: not null } && idleHeading != Vector3.UnitZ)
+        {
+            // Bring a new radio contact into view if the cockpit is still aimed at a cleared target.
+            var idle = new Camera(viewport.Width, viewport.Height, idleHeading);
+            var view = idle.ToView(Raider(radio).At);
+            var point = idle.ProjectView(view);
+            if (view.Z <= 0 || point.X < idle.Width * .06f || point.X > idle.Width * .94f ||
+                point.Y < idle.Height * .16f || point.Y > idle.Height * .76f)
+            {
+                idleHeading = Vector3.UnitZ;
+                turnFrom = heading;
+                turnTime = 0;
+            }
+        }
         var desired = target is null ? idleHeading : Vector3.Normalize(Raider(target).At);
         if (target != cameraTarget)
         {
@@ -172,27 +239,28 @@ internal sealed class SpaceScene
             heading = Vector3.Normalize(Vector3.Transform(turnFrom, turn));
         }
         Camera = new(viewport.Width, viewport.Height, heading);
-        if (!reduced && blasts.FindLast(blast => blast.Score is null && blast.Elapsed < .23) is { } collision)
-        {
-            var side = collision.Ship.Lane == 0 ? collision.Ship.Id % 2 * 2 - 1 : Math.Sign(collision.Pose.At.X);
-            var kick = (float)(1 - collision.Elapsed / .23);
-            var direction = Vector3.UnitY * .044f - Camera.Right * (.019f * side);
-            Camera = new(viewport.Width, viewport.Height, Vector3.Normalize(heading + direction * (kick * kick)));
-            return false;
-        }
         return turnTime == TurnSeconds;
     }
 
     public void Update(Camera viewport, double dt, Flight? flight, Ship? radio, bool speaking, bool reduced)
     {
         InFlight = flight is not null;
+        entryView = viewport;
         Age += dt * (reduced ? .12 : 1);
         Objects.Clear();
         Labels.Clear();
         Trails.Clear();
         // A completed word can release the lock before its shots have launched.
         var target = bolts.Find(bolt => bolt.From is null)?.Target ?? flight?.Ships.Find(s => s.Id == flight.Locked);
-        var aligned = Aim(viewport, target, dt, reduced);
+        var aligned = Aim(viewport, target, radio, dt, reduced);
+        UpdateEnemyBolts(dt);
+        if (!reduced && shieldImpactAge < ShieldJoltSeconds)
+        {
+            var kick = (float)(1 - shieldImpactAge / ShieldJoltSeconds);
+            var direction = Vector3.UnitY * .044f - Camera.Right * (.019f * shieldImpactSide);
+            Camera = new(viewport.Width, viewport.Height, Vector3.Normalize(heading + direction * (kick * kick)));
+            aligned = false;
+        }
         Asteroids();
         if (flight is null) Showcase();
         else
@@ -204,7 +272,8 @@ internal sealed class SpaceScene
                 if (bolt.Destruction is not null) Objects.Add(Raider(bolt.Target));
             foreach (var ship in flight.Ships)
             {
-                if (bolts.Exists(bolt => bolt.Destruction is not null && bolt.Target.Lane == ship.Lane)) continue;
+                if (ship.Entry is null && bolts.Exists(bolt => bolt.Destruction is not null &&
+                    bolt.Target.Entry is null && bolt.Target.Lane == ship.Lane)) continue;
                 var pose = Raider(ship);
                 Objects.Add(pose);
                 var locked = flight.Locked == ship.Id;
@@ -215,12 +284,13 @@ internal sealed class SpaceScene
         }
         Effects(dt);
         DrawBlasts(dt, flight, reduced);
+        ShieldFlash = Math.Max(0, 1 - shieldImpactAge / ShieldFlashSeconds) * (reduced ? .24 : .72);
+        shieldImpactAge = Math.Min(ShieldFlashSeconds, shieldImpactAge + dt);
         flash = Math.Max(0, flash - dt);
     }
 
     private void DrawBlasts(double dt, Flight? flight, bool reduced)
     {
-        ShieldFlash = 0;
         Fireballs.Clear();
         EarnedScore = null;
         ClearedLabel = null;
@@ -245,11 +315,6 @@ internal sealed class SpaceScene
                     if (flight is { Locked: null })
                         ClearedLabel = new(blast.Ship, center, BracketRadius(blast.Pose), blast.Ship.Word, false, false, false);
                 }
-            }
-            if (blast.Score is null)
-            {
-                var flare = Math.Max(0, 1 - blast.Elapsed / .48);
-                ShieldFlash = Math.Max(ShieldFlash, flare * (reduced ? .24 : .72));
             }
             blast.Elapsed += dt;
         }
@@ -385,12 +450,7 @@ internal sealed class SpaceScene
             // Use the same range for all barrels so shots land in firing order.
             var travelTime = Math.Max(MinBoltSeconds, target.At.Length() / BoltSpeed);
             bolt.Elapsed += dt;
-            var head = (float)Math.Min(1, bolt.Elapsed / travelTime);
-            var tail = Math.Max(0, head - BoltLength / Vector3.Distance(from, target.At));
-            var a = Vector3.Lerp(from, target.At, tail);
-            var b = Vector3.Lerp(from, target.At, head);
-            Trails.Add(new(a, b, 0x279dff, .52f, .093f));
-            Trails.Add(new(a, b, 0xc9ffff, 1, .024f));
+            DrawBolt(from, target.At, bolt.Elapsed / travelTime, 0x279dff, 0xc9ffff);
             if (bolt.Elapsed < travelTime)
             {
                 i++;
@@ -410,6 +470,35 @@ internal sealed class SpaceScene
                 Burst(target.At, 6, 2.5, 0x73edff);
             }
         }
+    }
+
+    private void UpdateEnemyBolts(double dt)
+    {
+        for (var i = 0; i < enemyBolts.Count;)
+        {
+            var bolt = enemyBolts[i];
+            bolt.Elapsed += dt;
+            DrawBolt(bolt.From, bolt.To, bolt.Elapsed / bolt.TravelTime, 0xff4128, 0xffe2ba);
+            if (bolt.Elapsed < bolt.TravelTime)
+            {
+                i++;
+                continue;
+            }
+
+            enemyBolts.RemoveAt(i);
+            StrikeShield(bolt.Side);
+            ReturnFireHit?.Invoke();
+        }
+    }
+
+    private void DrawBolt(Vector3 from, Vector3 to, double progress, int glow, int core)
+    {
+        var head = (float)Math.Min(1, progress);
+        var tail = Math.Max(0, head - BoltLength / Vector3.Distance(from, to));
+        var a = Vector3.Lerp(from, to, tail);
+        var b = Vector3.Lerp(from, to, head);
+        Trails.Add(new(a, b, glow, .52f, .093f));
+        Trails.Add(new(a, b, core, 1, .024f));
     }
 
     private void Effects(double dt)

@@ -6,16 +6,17 @@ namespace SpellingAttack;
 internal sealed class FlightRadio(IJSInProcessObjectReference browser, SoundSettings settings)
 {
     private const double ExplosionAnnouncementDelay = 1;
-    private sealed record Cue(Ship Ship, bool Replay, bool Reload = false);
+    private const double RecentSpeechSeconds = 1;
+    private sealed record Cue(Ship Ship, bool Reload = false);
     private readonly HashSet<Ship> heard = [];
     private Cue? current, interrupted;
-    private Ship? queued;
+    private Ship? queued, lastSpoken;
     private bool browsing, announceClosest;
     private int token;
-    private double deadline, nextCue, blastQuietUntil;
+    private double deadline, nextCue, blastQuietUntil, lastSpokenUntil;
     public Ship? Highlighted { get; private set; }
     public bool Speaking { get; private set; }
-    public bool HoldsApproach => current is not null && (!Speaking || current.Replay);
+    public bool HoldsApproach => current is not null && !Speaking;
     public bool TimedOut(double now) => current is not null && now >= deadline;
     public bool IsCurrent(int id) => current is not null && token == id;
     public bool CanQueue(int? locked) => locked is not null && current?.Ship.Id != locked && queued is null;
@@ -69,7 +70,7 @@ internal sealed class FlightRadio(IJSInProcessObjectReference browser, SoundSett
     {
         Stop();
         heard.Clear();
-        Highlighted = queued = null;
+        Highlighted = queued = lastSpoken = null;
         interrupted = null;
         browsing = announceClosest = false;
         nextCue = blastQuietUntil = 0;
@@ -102,7 +103,9 @@ internal sealed class FlightRadio(IJSInProcessObjectReference browser, SoundSett
     public void Ended(int id, double now)
     {
         if (!IsCurrent(id)) return;
-        heard.Add(current!.Ship);
+        lastSpoken = current!.Ship;
+        lastSpokenUntil = now + RecentSpeechSeconds;
+        heard.Add(lastSpoken);
         current = null;
         Speaking = false;
         nextCue = now + .35;
@@ -117,28 +120,29 @@ internal sealed class FlightRadio(IJSInProcessObjectReference browser, SoundSett
         if (retry is not null && flight.Ships.Contains(retry.Ship)) { Speak(retry, now); return; }
         var requested = queued;
         queued = null;
-        if (requested is not null && flight.Ships.Contains(requested)) { Speak(new(requested, true), now); return; }
+        if (requested is not null && flight.Ships.Contains(requested)) { Speak(new(requested), now); return; }
         if (now < nextCue || now < blastQuietUntil) return;
 
-        var locked = flight.Locked;
         Ship? ship;
-        if (announceClosest && locked is null)
+        if (flight.Locked is int locked)
+        {
+            if (browsing) return;
+            ship = flight.Ships.Find(s => s.Id == locked && !heard.Contains(s));
+        }
+        else if (announceClosest)
         {
             announceClosest = false;
             ship = flight.Ships.MaxBy(s => s.Progress);
         }
-        else
-        {
-            if (browsing) return;
-            ship = flight.Ships.Find(s => (locked is null || s.Id == locked) && !heard.Contains(s));
-        }
-        if (ship is not null) Speak(new(ship, false), now);
+        else ship = NextSpeaker(flight);
+        if (ship is not null) Speak(new(ship), now);
     }
 
     public void DropDeparted(Flight flight, double now, bool cleared)
     {
         if (Highlighted is not null && !flight.Ships.Contains(Highlighted)) { Highlighted = null; browsing = false; }
         if (queued is not null && !flight.Ships.Contains(queued)) queued = null;
+        if (lastSpoken is not null && !flight.Ships.Contains(lastSpoken)) lastSpoken = null;
         if (current is not null && !flight.Ships.Contains(current.Ship)) { Stop(); nextCue = now + .35; }
         if (cleared)
         {
@@ -147,14 +151,20 @@ internal sealed class FlightRadio(IJSInProcessObjectReference browser, SoundSett
         }
     }
 
+    private Ship? NextSpeaker(Flight flight)
+    {
+        if (flight.Ships.Count == 0) return null;
+        var index = Highlighted is null ? -1 : flight.Ships.IndexOf(Highlighted);
+        return flight.Ships[(index + 1) % flight.Ships.Count];
+    }
+
     public void Cycle(Flight flight, double now)
     {
-        var index = Highlighted is null ? -1 : flight.Ships.IndexOf(Highlighted);
-        var next = flight.Ships[(index + 1) % flight.Ships.Count];
-        browsing = true;
+        if (NextSpeaker(flight) is not { } next) return;
+        browsing = flight.Locked is not null;
         announceClosest = false;
         queued = null;
-        if (current?.Ship != next) Speak(new(next, false), now);
+        if (current?.Ship != next) Speak(new(next), now);
     }
 
     public void Replay(Flight flight, bool immediate, double now)
@@ -162,16 +172,25 @@ internal sealed class FlightRadio(IJSInProcessObjectReference browser, SoundSett
         if (flight.Ships.Find(s => s.Id == flight.Locked) is not { } ship) return;
         if (!immediate && !CanQueue(flight.Locked)) return;
         announceClosest = false;
-        if (immediate) { queued = null; Speak(new(ship, true), now); }
+        if (immediate) { queued = null; Speak(new(ship), now); }
         else { queued = ship; Next(flight, now); }
     }
 
-    public void Locked(Ship ship)
+    public Ship? MatchFirstLetter(char letter, double now)
     {
-        if (current is not null && current.Ship != ship) Stop();
+        var key = char.ToLowerInvariant(letter);
+        if (Speaking && current?.Ship is { } speaker && speaker.Word[0] == key) return speaker;
+        return now < lastSpokenUntil && lastSpoken is { } recent && recent.Word[0] == key ? recent : null;
+    }
+
+    public void Locked(Ship ship, double now, bool announce = false)
+    {
         Highlighted = ship;
         browsing = announceClosest = false;
         nextCue = 0;
+        if (current?.Ship == ship) return;
+        if (announce) Speak(new(ship), now);
+        else if (current is not null) Stop();
     }
 
     public void Released()

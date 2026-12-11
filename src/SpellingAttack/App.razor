@@ -14,18 +14,11 @@
         <div class="brief">
             <div class="kicker"><i></i> 3D SPELLING ARCADE</div>
             <h1>ORBITAL<br/><em>INTERCEPT</em></h1>
-            <p class="intro">Ships appear one at a time. Listen for a word, then lock on with Enter or its first letter and spell it.</p>
+            <p class="intro">Ships take turns speaking. Type the first letter you hear to lock on, or press Enter to hear the nearest ship.</p>
             <div class="start-actions">
                 <button @ref="launchButton" type="button" class="launch" data-action="launch" @onclick="() => Launch(true)"><Icon Name="play"/><span>@(pilot.Flight is null ? "Launch mission" : "Resume mission")</span></button>
                 <GameButton Action="help" Text="How to play" Glyph="help" Class="text-button" OnClick="() => OpenDialog(Dialog.Help)"/>
             </div>
-            <fieldset class="pace"><legend>FLIGHT SPEED</legend><div class="pace-options">
-                @foreach (var (pace, speed) in Paces)
-                {
-                    <button type="button" data-pace="@pace.ToString().ToLowerInvariant()" aria-label="@($"{pace}, {speed} speed")"
-                            aria-pressed="@(pace == (pilot.Flight?.Pace ?? pilot.Pace) ? "true" : "false")" @onclick="() => SetPace(pace)">@pace</button>
-                }
-            </div></fieldset>
         </div>
         <div class="craft-note" aria-hidden="true"><span></span><div><small>YOUR INTERCEPTOR</small><b>Kestrel</b></div></div>
         <footer class="mission-spec"><div><b>@Vocabulary.Words.Count</b><span>WORDS</span></div><div><b>@Flight.MaxShields.ToString("00")</b><span>SHIELDS</span></div></footer>
@@ -43,7 +36,7 @@
         <div class="flight-bottom">
             <div class="range-line"><span id="range-label">@(practice ? "PRACTICE" : "NEXT IMPACT")</span>
                 <span class="range-track"><i id="range-fill" class="@(!practice && rangeFraction < .25 ? "danger" : "")" style="@($"transform:scaleX({rangeFraction:F5})")"></i></span>
-                <b id="seconds">@(practice ? "Untimed" : $"{secondsToImpact}s")</b>
+                <b id="seconds">@(practice ? "Untimed" : WaitingForShip ? "—" : $"{secondsToImpact}s")</b>
             </div>
             <div id="console" class="console @(radio?.Speaking == true ? "speaking" : "") @MissClass">
                 <div class="signal-icon"><Icon Name="sound"/></div>
@@ -75,8 +68,8 @@
             case Dialog.Help:
                 @Heading("How to play", "cross")
                 <ol class="steps">
-                    <li><Icon Name="sound"/><div><b>Listen for the highlighted ship.</b><p>Tab plays the next ship’s word. Space also cycles ships when you’re unlocked. Type a word’s first letter or press Enter to lock on.</p></div></li>
-                    <li><Icon Name="keyboard"/><div><b>Type to fire.</b><p>Each correct letter fires a laser. The final shot destroys the ship on impact. Locking on pauses automatic announcements. While locked on, Space repeats the target’s word and Enter releases it.</p></div></li>
+                    <li><Icon Name="sound"/><div><b>Listen for a ship’s word.</b><p>Start spelling the word you just heard to lock on, or press Enter to lock onto the nearest ship and hear its word. Tab or Space skips to the next ship while you’re unlocked.</p></div></li>
+                    <li><Icon Name="keyboard"/><div><b>Type to fire.</b><p>Each correct letter fires a laser. A wrong letter makes the target fire back. The final correct shot destroys the ship on impact. Locking on pauses automatic announcements. While locked on, Space repeats the target’s word and Enter releases it.</p></div></li>
                     <li><Icon Name="shield"/><div><b>Protect your shields.</b><p>Clear all 20 words before three ships reach you. A missed ship returns for another pass.</p></div></li>
                 </ol>
                 <GameButton Action="close" Text="Got it" Glyph="arrow" Class="launch" OnClick="CloseOverlay"/>

@@ -2,13 +2,6 @@ using System.Text.Json.Serialization;
 
 namespace SpellingAttack.Core;
 
-public enum Pace
-{
-    [JsonStringEnumMemberName("cadet")] Cadet,
-    [JsonStringEnumMemberName("pilot")] Pilot,
-    [JsonStringEnumMemberName("ace")] Ace
-}
-
 public static class Vocabulary
 {
     public static IReadOnlyList<string> Words { get; } = LoadWords();
@@ -22,10 +15,11 @@ public static class Vocabulary
 }
 
 // A returning ship gets a new instance, even when it carries the same word.
-public sealed class Ship(int id, int lane, double progress = 0)
+public sealed class Ship(int id, int lane, double progress = 0, int? entry = null)
 {
     public int Id { get; } = id;
     public int Lane { get; } = lane;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? Entry { get; } = entry;
     public double Progress { get; internal set; } = progress;
     [JsonIgnore] public string Word => Vocabulary.Words[Id];
 }
@@ -36,10 +30,16 @@ public readonly record struct Shot(ShotKind Kind, Ship? Target = null);
 public sealed class Flight
 {
     public const int MaxShields = 3;
-    internal const int LaneCount = 5;
-    internal const double MaxSpawnInterval = 5;
+    private const int ApproachTimeVariants = 5;
+    private const double MinSpawnInterval = 3;
+    private const double SpawnIntervalRange = 2;
+    internal const double MaxSpawnInterval = MinSpawnInterval + SpawnIntervalRange;
+    public const int EntryColumns = 8;
+    public const int EntryRows = 3;
+    internal const int EntryCount = EntryColumns * EntryRows;
+    private readonly Random random;
+    private readonly bool untimed;
 
-    public Pace Pace { get; set; }
     public List<int> Pending { get; }
     public List<Ship> Ships { get; } = [];
     public int? Locked { get; internal set; }
@@ -51,39 +51,48 @@ public sealed class Flight
     public string Prefix { get; internal set; } = "";
     public bool Clean { get; internal set; } = true;
     public double SecondsUntilSpawn { get; internal set; }
+    public int EntryOffset { get; }
 
     [JsonIgnore] public int Cleared => Vocabulary.Words.Count - Pending.Count;
     [JsonIgnore] public bool IsFlying => Shields > 0 && Pending.Count > 0;
 
-    public Flight(Pace pace, IEnumerable<int> pending)
+    public Flight(IEnumerable<int> pending, Random? random = null) :
+        this(pending, (random ?? Random.Shared).Next(EntryCount), random) { }
+
+    internal Flight(IEnumerable<int> pending, int entryOffset, Random? random = null, bool untimed = false)
     {
-        Pace = pace;
+        this.random = random ?? Random.Shared;
+        this.untimed = untimed;
         Pending = [.. pending];
+        EntryOffset = entryOffset;
         SpawnShip();
     }
 
-    public static Flight NewMission(Pace pace = Pace.Pilot, Random? random = null)
+    public static Flight NewMission(Random? random = null)
     {
         var words = Enumerable.Range(0, Vocabulary.Words.Count).ToArray();
-        (random ?? Random.Shared).Shuffle(words);
-        return new Flight(pace, words);
+        random ??= Random.Shared;
+        random.Shuffle(words);
+        return new Flight(words, random);
     }
 
-    public double TimeLimit(Ship ship)
-    {
-        var seconds = Pace switch { Pace.Cadet => 23, Pace.Pilot => 17, _ => 12.5 };
-        return seconds + ship.Word.Length * .85 + ship.Lane * 3;
-    }
+    public static Flight NewPractice(IEnumerable<int> words) =>
+        new(words, Random.Shared.Next(EntryCount), untimed: true);
+
+    public double TimeLimit(Ship ship) => 17 + ship.Word.Length * .85 + (ship.Lane % ApproachTimeVariants) * 3;
 
     private void SpawnShip()
     {
-        if (!IsFlying || Ships.Count >= LaneCount) return;
-        var id = Pending.FirstOrDefault(id => Ships.All(s => s.Word[0] != Vocabulary.Words[id][0]), -1);
+        if (!IsFlying || Ships.Count == Pending.Count) return;
+        var id = Pending.FirstOrDefault(id => Ships.All(s => s.Id != id), -1);
         if (id < 0) return;
         var lane = 0;
         while (Ships.Any(s => s.Lane == lane)) lane++;
-        Ships.Add(new Ship(id, lane));
-        SecondsUntilSpawn = Pace switch { Pace.Cadet => MaxSpawnInterval, Pace.Pilot => 4, _ => 3 };
+        // Cleared ships, shield hits and active ships account for every arrival so far.
+        var spawned = Cleared + (MaxShields - Shields) + Ships.Count;
+        var entry = (EntryOffset + spawned) % EntryCount;
+        Ships.Add(new Ship(id, lane, entry: entry));
+        SecondsUntilSpawn = MinSpawnInterval + SpawnIntervalRange * random.NextDouble();
     }
 
     public bool LockTarget(int id)
@@ -104,10 +113,9 @@ public sealed class Flight
         Clean = true;
     }
 
-    private void Miss(Ship? ship)
+    private void Miss(Ship ship)
     {
         Chain = 0;
-        if (ship is null) return;
         if (ship.Id == Locked) Clean = false;
         if (!Mistakes.Contains(ship.Id)) Mistakes.Add(ship.Id);
     }
@@ -116,20 +124,19 @@ public sealed class Flight
     {
         Ships.Remove(ship);
         if (ship.Id == Locked) UnlockTarget();
-        if (Ships.Count == 0) SpawnShip();
+        if (untimed && Ships.Count == 0) SpawnShip();
     }
 
     public Shot Fire(char letter)
     {
-        if (!IsFlying || !char.IsAsciiLetter(letter)) return new(ShotKind.Ignored);
+        if (!IsFlying || Locked is not int id || !char.IsAsciiLetter(letter) ||
+            Ships.Find(s => s.Id == id) is not { } ship) return new(ShotKind.Ignored);
         var key = char.ToLowerInvariant(letter);
-        var ship = Locked is int id ? Ships.Find(s => s.Id == id) : Ships.Find(s => s.Word[0] == key);
-        if (ship is null || ship.Word[Prefix.Length] != key)
+        if (ship.Word[Prefix.Length] != key)
         {
             Miss(ship);
-            return new(ShotKind.Miss);
+            return new(ShotKind.Miss, ship);
         }
-        if (Locked is null) LockTarget(ship.Id);
         Prefix += key;
         if (Prefix != ship.Word) return new(ShotKind.Hit, ship);
 
@@ -143,7 +150,7 @@ public sealed class Flight
 
     public IReadOnlyList<Ship> Advance(double seconds)
     {
-        if (!IsFlying || seconds <= 0) return [];
+        if (!IsFlying || untimed || seconds <= 0) return [];
         SecondsUntilSpawn = Math.Max(0, SecondsUntilSpawn - seconds);
         List<(Ship Ship, double Remaining)>? arrivals = null;
         foreach (var ship in Ships)
