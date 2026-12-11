@@ -174,6 +174,8 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         Assert.True(await page.EvaluateAsync<bool>("laserProbe.shots[1].overlaps && laserProbe.shots[1].rate > 1"));
 
         await answer.FillAsync(word);
+        await Expect(page.Locator(".fireball")).ToBeVisibleAsync();
+        await Expect(page.Locator(".score-blast text")).ToHaveTextAsync($"+{word.Length * 10 + 100}");
         await Expect(page.Locator("#clears")).ToHaveTextAsync("1 / 20 cleared");
         Assert.Equal(word.Length + 1, await page.EvaluateAsync<int>("laserProbe.shots.length"));
         Assert.True(await page.EvaluateAsync<bool>("""
@@ -485,7 +487,7 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
     }
 
     [Fact]
-    public async Task ShieldImpactKeepsTheHullVisibleAsItReboundsBeforeResults()
+    public async Task ShieldImpactReplacesTheHullWithALargeFireballWithoutCredit()
     {
         await using var context = await site.NewContext("Desktop Chrome", false);
         var page = await context.NewPageAsync();
@@ -503,24 +505,27 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
                 window.collisionHulls = [];
                 Mesh.prototype.onBeforeRender = function(renderer, scene, camera, ...args) {
                     previous.call(this, renderer, scene, camera, ...args);
-                    if (!document.querySelector('#reticle')) return;
+                    if (!scene.getObjectByName('Foredeck')?.visible) return;
                     let hull = this;
                     while (hull.parent && hull.parent !== scene) hull = hull.parent;
                     if (hull.name !== 'Exterior' && hull.name !== 'Distant') return;
                     const at = hull.getWorldPosition(new Vector3());
-                    if (at.z > -9) collisionHulls.push([-at.z, at.y]);
+                    if (at.z > -9) collisionHulls.push(!!document.querySelector('.fireball'));
                 };
             }
             """);
 
         await Button(page, "Resume mission").ClickAsync();
+        await page.WaitForFunctionAsync("document.querySelector('.fireball')?.getBoundingClientRect().width > innerHeight * .4");
         await Expect(page.Locator("#cockpit:not([hidden]) #shields[aria-label='0 shields remaining']")).ToBeVisibleAsync();
+        await Expect(page.Locator(".score-blast, .ship-word.cleared")).ToHaveCountAsync(0);
+        await Expect(page.Locator("#score")).ToHaveTextAsync("0");
+        await Expect(page.Locator("#clears")).ToHaveTextAsync("0 / 20 cleared");
         await Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Shields down" })).ToBeVisibleAsync();
 
-        var positions = await page.EvaluateAsync<double[][]>("collisionHulls");
-        var contact = Array.FindIndex(positions, position => position[0] < 4.65);
-        Assert.True(contact >= 0, "The incoming hull never reached the cockpit shield.");
-        Assert.Contains(positions.Skip(contact + 1), position => position[0] > 5 && position[1] < -.75);
+        var hullFrames = await page.EvaluateAsync<bool[]>("collisionHulls");
+        Assert.Contains(false, hullFrames);
+        Assert.DoesNotContain(true, hullFrames);
     }
 
     [Fact]
@@ -549,6 +554,7 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
             """, PilotSave.Key);
         await page.ReloadAsync();
         await Button(page, "Resume mission").ClickAsync();
+        await Expect(page.Locator(".fireball")).ToBeVisibleAsync();
         var result = page.GetByRole(AriaRole.Heading, new() { Name = "Shields down" });
         await Expect(result).ToBeVisibleAsync();
         await Button(page, "Practice tricky words").ClickAsync();

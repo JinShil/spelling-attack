@@ -39,6 +39,18 @@ button:focus-visible,input:focus-visible { outline: 2px solid var(--cyan); outli
   box-shadow: inset 2px 1px 5px #ffc89a, inset -2px -1px 4px #637692, -2px 0 9px #f79a6540 }
 .gunsight { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); width: clamp(26px,3.6vmin,40px);
   height: auto; stroke-linecap: round; pointer-events: none }
+.fireball {
+  position: absolute; transform: translate(-50%, -50%); border-radius: 50%; pointer-events: none;
+  background:
+    radial-gradient(ellipse 26% 21% at 47% 47%, #fffde9 12%, #fff5b2 34%, #ffb138da 66%, transparent 100%),
+    radial-gradient(ellipse 19% 23% at 33% 39%, #ffeb9b 6%, #ffad36 35%, #f44b14ba 66%, transparent 100%),
+    radial-gradient(ellipse 16% 20% at 60% 29%, #fff2a1 7%, #ff9a1de6 38%, #dc310b9c 67%, transparent 100%),
+    radial-gradient(ellipse 24% 18% at 70% 45%, #ffdd74 10%, #ff8722ef 38%, #ee400aac 67%, transparent 100%),
+    radial-gradient(ellipse 20% 20% at 63% 65%, #ffe57b 6%, #ff9c27ed 42%, #d82a109e 68%, transparent 100%),
+    radial-gradient(ellipse 22% 16% at 39% 68%, #ffd86c 6%, #ff801ce8 38%, #d22d0a96 73%, transparent 100%),
+    radial-gradient(ellipse 16% 15% at 25% 57%, #ffbb43 10%, #ec5816d9 42%, transparent 100%),
+    radial-gradient(ellipse 51% 48% at 50% 50%, #ff8b28 10%, #f44914bb 46%, #b9290a42 74%, transparent 100%);
+}
 .shield-flash { position: absolute; inset: 0; box-shadow: inset 0 0 35px 4px #ff693d; pointer-events: none }
 .universe canvas { display: block }
 .shade { background: linear-gradient(90deg,rgba(4,10,21,.61) 0%,rgba(4,10,21,.20) 37%,transparent 61%),linear-gradient(0deg,rgba(2,8,18,.71) 0%,transparent 22%, transparent 90%,rgba(1,5,14,.27)) }

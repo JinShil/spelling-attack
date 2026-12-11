@@ -14,6 +14,11 @@
     }
     <canvas id="ships"></canvas><canvas id="fallback" hidden></canvas>
     <div class="shade"></div>
+    @foreach (var fireball in Scene.Fireballs)
+    {
+        var diameter = fireball.Radius * 2;
+        <div class="fireball" style="@($"left:{fireball.Center.X:F1}px;top:{fireball.Center.Y:F1}px;width:{diameter:F1}px;height:{diameter:F1}px;opacity:{fireball.Opacity:F3}")"></div>
+    }
     @if (Scene.InFlight)
     {
         <svg class="gunsight" id="reticle" viewBox="0 0 40 40" fill="none">
@@ -39,7 +44,7 @@
             </div>
         }
     }
-    @if (Scene.Blast is { } blast)
+    @if (Scene.EarnedScore is { } blast)
     {
         <svg class="scene-layer score-blast">
             <g opacity="@(1-blast.Progress)">

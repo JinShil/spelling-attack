@@ -16,7 +16,8 @@ internal sealed class SpaceScene
         public bool Overlaps(Area other) => Left < other.Right && Right > other.Left && Top < other.Bottom && Bottom > other.Top;
     }
     internal readonly record struct Trail(Vector3 From, Vector3 To, int Color, float Opacity, float Width);
-    internal readonly record struct Explosion(Vector2 Center, double Radius, double Progress, long Score);
+    internal readonly record struct Fireball(Vector2 Center, double Radius, double Opacity);
+    internal readonly record struct ScorePopup(Vector2 Center, double Radius, double Progress, long Score);
     private sealed class Particle(Vector3 at, Vector3 velocity, double life, int color, float width = .037f)
     {
         public Vector3 At = at;
@@ -34,8 +35,7 @@ internal sealed class SpaceScene
         public Vector3? From = from;
         public double Life = .22;
     }
-    private sealed record Ring(ModelPose Target, Ship Ship, long Score) { public double Life = .65; }
-    private sealed record Collision(ModelPose Hull, int Side) { public double Elapsed; }
+    private sealed record Blast(ModelPose Pose, Ship Ship, long? Score) { public double Elapsed; }
 
     private static readonly (Vector3 Entry, Vector3 Impact, float Bank)[] Lanes = [
         (V(.7, 3.2, 46), V(-.01, .05, 4.55), 0),
@@ -51,14 +51,14 @@ internal sealed class SpaceScene
     internal static readonly Vector3 Planet = new(80, 50, 180);
     internal const float PlanetRadius = 50;
     private const double TurnSeconds = .3;
-    private const double CollisionSeconds = .86;
+    private const double BlastSeconds = .86;
+    private const double ScoreSeconds = .65;
 
     private readonly List<Bolt> bolts = [];
     private readonly List<Particle> particles = [];
-    private readonly List<Collision> collisions = [];
+    private readonly List<Blast> blasts = [];
     private readonly List<Area> occupied = [];
     private readonly ModelPose[] guns = new ModelPose[2];
-    private Ring? ring;
     private Ship? cameraTarget, restoredLock, flashShip;
     private Vector3 heading = Vector3.UnitZ, turnFrom = Vector3.UnitZ, idleHeading = Vector3.UnitZ;
     private double turnTime = TurnSeconds, flash;
@@ -66,25 +66,26 @@ internal sealed class SpaceScene
 
     public Camera Camera { get; private set; }
     public bool InFlight { get; private set; }
-    public bool HasCollision => collisions.Count > 0;
+    public bool HasExplosion => blasts.Count > 0;
     public double Age { get; private set; }
     public List<ModelPose> Objects { get; } = [];
     public List<Label> Labels { get; } = [];
     public List<Trail> Trails { get; } = [];
+    public List<Fireball> Fireballs { get; } = [];
     public Label? ClearedLabel { get; private set; }
-    public Explosion? Blast { get; private set; }
+    public ScorePopup? EarnedScore { get; private set; }
     public double ShieldFlash { get; private set; }
 
     public void Reset(Flight? flight)
     {
         particles.Clear();
         bolts.Clear();
-        collisions.Clear();
+        blasts.Clear();
         Labels.Clear();
         Trails.Clear();
+        Fireballs.Clear();
         ClearedLabel = null;
-        Blast = null;
-        ring = null;
+        EarnedScore = null;
         cameraTarget = flashShip = null;
         restoredLock = flight?.Ships.Find(s => s.Id == flight.Locked);
         heading = turnFrom = idleHeading = Vector3.UnitZ;
@@ -113,27 +114,16 @@ internal sealed class SpaceScene
     {
         var target = Raider(ship);
         idleHeading = Vector3.Normalize(target.At);
-        Burst(target.At, 38, 6.5, 0xff914d);
-        Burst(target.At, 15, 5, 0x96efff);
-        ring = new(target, ship, points);
+        Explode(target, ship, points);
     }
 
-    public void HitShield(Ship ship)
-    {
-        var hull = Raider(ship);
-        var side = ship.Lane == 0 ? ship.Id % 2 * 2 - 1 : Math.Sign(hull.At.X);
-        collisions.Add(new(hull, side));
+    public void HitShield(Ship ship) => Explode(Raider(ship), ship, null);
 
-        var contact = hull.ToWorld(new(0, 0, 1.47f));
-        var random = Random.Shared;
-        for (var i = 0; i < 18; i++)
-        {
-            var angle = random.NextDouble() * Math.Tau;
-            var speed = 1.4 + random.NextDouble() * 3.2;
-            var velocity = V(Math.Cos(angle) * speed, Math.Sin(angle) * speed, .4 + random.NextDouble());
-            particles.Add(new(contact, velocity, .18 + random.NextDouble() * .34,
-                i % 3 == 0 ? 0xfff2bc : 0xff9956, .012f));
-        }
+    private void Explode(ModelPose pose, Ship ship, long? score)
+    {
+        blasts.Add(new(pose, ship, score));
+        Burst(pose.At, 38, 6.5, 0xff914d);
+        Burst(pose.At, 15, 5, 0xffedb2);
     }
 
     private void Burst(Vector3 at, int count, double speed, int color)
@@ -173,11 +163,11 @@ internal sealed class SpaceScene
         var t = (float)(turnTime / TurnSeconds);
         heading = t == 1 ? desired : Vector3.Normalize(Vector3.Lerp(turnFrom, desired, t * t * (3 - 2 * t)));
         Camera = new(viewport.Width, viewport.Height, heading);
-        if (!reduced && HasCollision)
+        if (!reduced && blasts.FindLast(blast => blast.Score is null) is { } collision)
         {
-            var collision = collisions[^1];
+            var side = collision.Ship.Lane == 0 ? collision.Ship.Id % 2 * 2 - 1 : Math.Sign(collision.Pose.At.X);
             var kick = (float)Math.Max(0, 1 - collision.Elapsed / .23);
-            var direction = Vector3.UnitY * .044f - Camera.Right * (.019f * collision.Side);
+            var direction = Vector3.UnitY * .044f - Camera.Right * (.019f * side);
             Camera = new(viewport.Width, viewport.Height, Vector3.Normalize(heading + direction * (kick * kick)));
         }
     }
@@ -204,31 +194,48 @@ internal sealed class SpaceScene
             }
             PlaceWordRows();
             Cockpit();
-            DrawCollisions(dt, reduced);
         }
-        Effects(dt, flight, reduced);
+        Effects(dt, flight);
+        DrawBlasts(dt, flight, reduced);
         flash = Math.Max(0, flash - dt);
     }
 
-    private void DrawCollisions(double dt, bool reduced)
+    private void DrawBlasts(double dt, Flight? flight, bool reduced)
     {
         ShieldFlash = 0;
-        foreach (var collision in collisions)
+        Fireballs.Clear();
+        EarnedScore = null;
+        ClearedLabel = null;
+        var maxRadius = Math.Min(Camera.Width, Camera.Height) * .36;
+        foreach (var blast in blasts)
         {
-            var hull = collision.Hull;
-            var t = (float)(collision.Elapsed / CollisionSeconds);
-            var forward = Vector3.TransformNormal(Vector3.UnitZ, hull.Basis);
-            var recoil = 1.55f * MathF.Sin(t * MathF.PI / 2);
-            var slide = new Vector3(6 * collision.Side, -5.2f, 0) * (t * t);
-            var basis = reduced ? hull.Basis : Matrix4x4.CreateRotationX(-.42f * t) *
-                Matrix4x4.CreateRotationZ(.72f * collision.Side * t) * hull.Basis;
-            var flare = Math.Max(0, 1 - collision.Elapsed / .48);
-            Objects.Add(hull with { At = hull.At - forward * recoil + slide, Basis = basis,
-                Flash = (float)(flare * (reduced ? .16 : .38)) });
-            ShieldFlash = Math.Max(ShieldFlash, flare * (reduced ? .24 : .72));
-            collision.Elapsed += dt;
+            var view = Camera.ToView(blast.Pose.At);
+            if (view.Z > .1f)
+            {
+                var center = Camera.ProjectView(view);
+                var scale = Camera.FocalLength / view.Z;
+                var remaining = 1 - blast.Elapsed / BlastSeconds;
+                var expansion = reduced ? .55 : 1 - remaining * remaining * remaining;
+                var radius = Math.Clamp((.7 + 1.6 * expansion) * blast.Pose.Size * scale, maxRadius * .12, maxRadius);
+                var opacity = Math.Pow(remaining, 1.35) * (reduced ? .65 : 1);
+                Fireballs.Add(new(center, radius, opacity));
+
+                if (blast.Score is long score && blast.Elapsed < ScoreSeconds)
+                {
+                    var progress = blast.Elapsed / ScoreSeconds;
+                    EarnedScore = new(center, (.22 + progress * 1.9) * scale, progress, score);
+                    if (flight is { Locked: null })
+                        ClearedLabel = new(blast.Ship, center, BracketRadius(blast.Pose), blast.Ship.Word, false, false, false);
+                }
+            }
+            if (blast.Score is null)
+            {
+                var flare = Math.Max(0, 1 - blast.Elapsed / .48);
+                ShieldFlash = Math.Max(ShieldFlash, flare * (reduced ? .24 : .72));
+            }
+            blast.Elapsed += dt;
         }
-        collisions.RemoveAll(collision => collision.Elapsed >= CollisionSeconds);
+        blasts.RemoveAll(blast => blast.Elapsed >= BlastSeconds);
     }
 
     private void PlaceWordRows()
@@ -338,7 +345,7 @@ internal sealed class SpaceScene
             Math.Max(20, Math.Min(Camera.Width * .22f, Camera.Height * .17f)));
     }
 
-    private void Effects(double dt, Flight? flight, bool reduced)
+    private void Effects(double dt, Flight? flight)
     {
         foreach (var star in Dust)
         {
@@ -368,17 +375,5 @@ internal sealed class SpaceScene
             particle.Life -= dt;
         }
         particles.RemoveAll(p => p.Life <= 0);
-        Blast = null;
-        ClearedLabel = null;
-        if (ring is not null)
-        {
-            var t = 1 - ring.Life / .65;
-            var p = Camera.Project(ring.Target.At);
-            Blast = new(p, (.22 + t * 1.9) * Camera.FocalLength / Vector3.Dot(ring.Target.At, Camera.Forward), t, ring.Score);
-            if (flight is { Locked: null })
-                ClearedLabel = new(ring.Ship, p, BracketRadius(ring.Target), ring.Ship.Word, false, false, false);
-            ring.Life -= dt;
-            if (ring.Life <= 0) ring = null;
-        }
     }
 }

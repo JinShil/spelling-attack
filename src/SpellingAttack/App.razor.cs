@@ -352,6 +352,7 @@ public partial class App : IAsyncDisposable
         if (impacts.Count == 0) return;
         foreach (var ship in impacts) space.Scene.HitShield(ship);
         radio.PlayEffect(Effect.Impact);
+        radio.PlayEffect(Effect.Explode);
         if (mission.IsFlying)
         {
             radio.DropDeparted(mission, now, cleared: false);
@@ -374,7 +375,7 @@ public partial class App : IAsyncDisposable
             if (!flight.IsFlying)
             {
                 endDelay -= dt;
-                if (endDelay <= 0 && !space.Scene.HasCollision) { Finish(); StateHasChanged(); }
+                if (endDelay <= 0 && !space.Scene.HasExplosion) { Finish(); StateHasChanged(); }
             }
             else if (radio.TimedOut(now)) { OpenDialog(Dialog.Audio); StateHasChanged(); }
             else
