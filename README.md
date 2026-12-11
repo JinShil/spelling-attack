@@ -32,7 +32,7 @@ Open the local URL printed by the server. To build a static site for hosting, ru
 dotnet publish src/SpellingAttack -c Release -o artifacts/site
 ```
 
-Run the flight-rule, checkpoint and recording tests with `dotnet test tests/SpellingAttack.Tests`. For the full suite, build the solution and install the Playwright browsers once, then run the tests.
+Run the full test suite locally before committing and pushing. Install the Playwright browsers on first setup and after a Playwright upgrade.
 
 ```sh
 dotnet build -c Release
@@ -40,7 +40,9 @@ pwsh tests/SpellingAttack.BrowserTests/bin/Release/net10.0/playwright.ps1 instal
 dotnet test -c Release --no-build
 ```
 
-The browser tests publish the Release app, serve it under `/spelling-attack/`, and exercise desktop Chromium, an Android layout and an iPhone WebKit layout. GitHub Actions deploys that tested static output when changes land on `main`.
+Run just the flight-rule, checkpoint and recording tests with `dotnet test tests/SpellingAttack.Tests`.
+
+The browser tests publish the Release app, serve it under `/spelling-attack/`, and exercise desktop Chromium, an Android layout and an iPhone WebKit layout. Pushes to `main` trigger the GitHub Pages workflow, which publishes the Blazor app and deploys the resulting static files.
 
 ## Implementation
 

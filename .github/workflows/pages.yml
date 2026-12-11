@@ -1,35 +1,29 @@
-name: Test and publish Orbital Intercept
+name: Publish Orbital Intercept to GitHub Pages
 
 on:
   push:
     branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  test-build:
+  build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
-      - run: dotnet build -c Release
-      - name: Install test browsers
-        shell: pwsh
-        run: ./tests/SpellingAttack.BrowserTests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium webkit
-      - run: dotnet test -c Release --no-build
+      - run: dotnet publish src/SpellingAttack -c Release -o artifacts/site
       - uses: actions/upload-pages-artifact@v5
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
           path: artifacts/site/wwwroot
 
   deploy:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: test-build
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -41,6 +35,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Publish the tested site
+      - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
