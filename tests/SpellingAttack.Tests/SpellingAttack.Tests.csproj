@@ -10,6 +10,6 @@
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
     <ProjectReference Include="../../src/SpellingAttack.Core/SpellingAttack.Core.csproj" />
-    <None Include="../../src/SpellingAttack/wwwroot/voice/*.wav" Link="voice/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../src/SpellingAttack/wwwroot/word-lists/**/*.wav" Link="word-lists/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

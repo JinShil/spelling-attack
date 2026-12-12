@@ -3,7 +3,7 @@ using SpellingAttack.Core;
 
 namespace SpellingAttack;
 
-internal sealed class FlightRadio(IJSInProcessObjectReference browser, SoundSettings settings)
+internal sealed class FlightRadio(IJSInProcessObjectReference browser, GameSettings settings)
 {
     private const double ExplosionAnnouncementDelay = 1;
     private const double RecentSpeechSeconds = 1;
@@ -89,7 +89,7 @@ internal sealed class FlightRadio(IJSInProcessObjectReference browser, SoundSett
         Speaking = false;
         deadline = now + 12;
         Mix();
-        browser.InvokeVoid("playVoice", $"voice/{cue.Ship.Word}.wav?v=5", ++token, cue.Reload);
+        browser.InvokeVoid("playVoice", $"word-lists/{cue.Ship.WordList.Id}/{cue.Ship.Word}.wav?v=12", ++token, cue.Reload);
     }
 
     public void Started(int id, double duration, double now)

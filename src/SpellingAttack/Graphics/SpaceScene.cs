@@ -371,12 +371,16 @@ internal sealed class SpaceScene
 
     private void Asteroids()
     {
+        const float spawnDepth = 90;
+        const float closestDepth = 2;
+        const float initialDepthOffset = 33;
         for (var i = 0; i < Rocks.Length; i++)
         {
             var (at, size) = Rocks[i];
             if (InFlight)
             {
-                at.Z = (float)(57 - (57 - at.Z + Age * (2 + i % 3 * .48)) % 55);
+                var distanceTraveled = spawnDepth - (at.Z + initialDepthOffset) + Age * (2 + i % 3 * .48);
+                at.Z = (float)(spawnDepth - distanceTraveled % (spawnDepth - closestDepth));
                 at.X *= 1.35f;
             }
             else

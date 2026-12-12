@@ -6,12 +6,13 @@ Orbital Intercept is a first-person 3D spelling arcade game. Launch the Kestrel 
 
 ## Playing
 
-- Each mission shuffles the same 20 simple English words. The first ship starts far out, and more ships enter one at a time on a randomized 3–5 second timer.
+- Choose a word list in the hangar. Starter Words has 20 everyday words, Short Vowels has 10 words, and Blends and Digraphs, Silent E, and Common Sight Words each have 12. Each mission shuffles the chosen list. The first ship appears as soon as the mission starts.
+- Each new ship arrives after a random delay of up to two seconds by default. Open **Settings** in the hangar or pause menu to adjust the **Spawn window** from 0.5 to 6 seconds in half-second steps.
 - Ships take turns announcing their words while you’re unlocked. Typing the first letter of a word the ship is saying or just finished saying locks on and fires the first shot. If both words start with the same letter, the current speaker gets the lock. Enter locks onto the nearest ship and plays its word. Tab or Space skips to the next ship while you’re unlocked.
 - Locking on pauses automatic announcements. While locked on, Space immediately restarts your target’s word and keeps the letters you’ve typed. Enter does the same while your target is closest. If another ship is closer, Enter releases the lock and clears the partial spelling. The Replay button repeats your target’s word after the current transmission.
 - Finish spelling the selected word to destroy the ship. The closest remaining ship gets the next turn to speak. Correct letters fill the ship’s spaces and the matching spaces in the typing panel. A wrong letter breaks the clean streak and keeps the letters already filled. Clean streaks increase the score bonus up to five times.
-- A ship that reaches the interceptor costs one of three shields. Its word goes to the end of the queue for another pass. Spell all 20 to clear the sector.
-- Esc or the pause button suspends the mission. The game also pauses when the tab is hidden. Flight progress, audio settings and the personal best are saved in the current browser when storage is available.
+- A ship that reaches the interceptor costs one of three shields. Its word goes to the end of the queue for another pass. Spell every word in the list to clear the sector.
+- Esc or the pause button suspends the mission. The game also pauses when the tab is hidden. The browser remembers the selected list, the latest mission, settings, and the personal best when storage is available. Select the saved mission’s list to resume it.
 - The end-of-flight screen offers untimed practice for words missed during that flight.
 
 ## Development
@@ -58,12 +59,14 @@ The static assets include the Barlow license and artwork credits. [Font license]
 
 ### Recording a word list
 
-The game and recording tool share `src/SpellingAttack.Core/words.txt`. Checkpoints use each word's zero-based position, so keep existing word IDs stable. After editing the vocabulary, run the generator from the project root with `OPENAI_API_KEY` set in your shell. It creates a single 24 kHz mono PCM WAV for each new word using GPT-Audio-1.5’s Cedar voice. [Voice credits](src/SpellingAttack/wwwroot/voice/CREDITS.txt)
+Each folder under `src/SpellingAttack/wwwroot/word-lists/` contains a `words.txt` manifest and one WAV per word. Register new lists in `src/SpellingAttack.Core/Vocabulary.cs` using the folder name as the list ID. Checkpoints use the list ID and each word’s zero-based position, so append words to preserve existing IDs.
+
+To record missing words, run the generator from the project root with `OPENAI_API_KEY` set in your shell. It creates 24 kHz mono PCM WAVs using GPT-Audio-1.5’s Cedar voice. [Voice credits](src/SpellingAttack/wwwroot/word-lists/CREDITS.txt)
 
 ```sh
 dotnet scripts/generate-voice.cs
 ```
 
-Use `dotnet scripts/generate-voice.cs -- nest pen` to record those words again, or `dotnet scripts/generate-voice.cs -- --replace` to record the full list again. Review the recordings, remove WAVs for retired words, and commit the clips in `src/SpellingAttack/wwwroot/voice/` with the vocabulary change. When replacing existing clips, increment the URL revision in `FlightRadio.cs`.
+Use `dotnet scripts/generate-voice.cs -- --list starter nest pen` to record specific words again, or `dotnet scripts/generate-voice.cs -- --list silent-e --replace` to record an entire list again. Review the recordings and commit them in the same folder as the manifest. When replacing existing clips, increment the URL revision in `FlightRadio.cs`.
 
 The website build publishes the committed WAVs. The API key is used by the authoring command.

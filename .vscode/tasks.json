@@ -9,7 +9,8 @@
                 "build",
                 "${workspaceFolder}/src/SpellingAttack/SpellingAttack.csproj",
                 "--configuration",
-                "Debug"
+                "Debug",
+                "-t:PrepareDebugServer"
             ],
             "problemMatcher": "$msCompile",
             "group": {

@@ -64,7 +64,7 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
     }
     private static Task WaitForAnnouncement(IPage page, string word) => page.WaitForFunctionAsync("""
         word => {
-            if (testVoice.calls.at(-1)?.includes(`/voice/${word}.wav`)) return true;
+            if (testVoice.calls.at(-1)?.includes(`/starter/${word}.wav`)) return true;
             testVoice.finish?.();
             return false;
         }
@@ -100,6 +100,33 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
     private static Task Screenshot(IPage page, string device, string name) =>
         page.ScreenshotAsync(new() { Path = Path.Combine(PublishedSite.Root, "artifacts", "screenshots", device, name + ".png"), Scale = ScreenshotScale.Css });
 
+    [Fact]
+    public async Task LaunchAndResumeUseTheSelectedWordsAndAudio()
+    {
+        await using var context = await site.NewContext("Desktop Chrome", true);
+        var page = await context.NewPageAsync();
+        await page.GotoAsync("./");
+        var picker = page.GetByRole(AriaRole.Combobox, new() { Name = "Word list" });
+        await Expect(picker).ToHaveValueAsync("starter");
+        await picker.SelectOptionAsync("short-vowels");
+        await Expect(page.Locator(".mission-spec b").First).ToHaveTextAsync("10");
+        await Button(page, "Launch mission").ClickAsync();
+        await Expect(page.Locator("#clears")).ToHaveTextAsync("0 / 10 cleared");
+        var word = await TargetSpeaker(page);
+        Assert.Contains(word, Vocabulary.Find("short-vowels")!.Words);
+        Assert.Contains($"/word-lists/short-vowels/{word}.wav", await page.EvaluateAsync<string>("testVoice.calls.at(-1)"));
+
+        await page.ReloadAsync();
+        await Expect(picker).ToHaveValueAsync("short-vowels");
+        await picker.SelectOptionAsync("starter");
+        await Expect(Button(page, "Launch mission")).ToBeVisibleAsync();
+        await picker.SelectOptionAsync("short-vowels");
+        await Button(page, "Resume mission").ClickAsync();
+        await Slots(page.Locator(".ship-word.locked"), word, word[..1]);
+        await page.Locator("#answer").FillAsync(word);
+        await Expect(page.Locator("#clears")).ToHaveTextAsync("1 / 10 cleared");
+    }
+
     [Theory, MemberData(nameof(Layouts))]
     public async Task ShipsArriveAndSpeakOneAtATimeAndOnlyRevealTypedLetters(string device)
     {
@@ -127,14 +154,14 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         var word = Assert.Single(flight.Ships).Word;
         var next = Vocabulary.Words[flight.Pending[1]];
         var waiting = page.Locator(".ship-word.waiting");
-        await Expect(waiting).ToHaveCountAsync(1);
+        await Expect(waiting.First).ToBeAttachedAsync();
         await Expect(page.Locator(".ship-word > span:not(:empty)")).ToHaveCountAsync(0);
         await Expect(answer).ToHaveAccessibleDescriptionAsync("Listen for the incoming words.");
         await Speaker(page, 0, word);
         var first = (await page.Locator(".target-mark.speaking").BoundingBoxAsync())!;
         await Screenshot(page, device, "listening");
         await WaitForAnnouncement(page, next);
-        await Expect(waiting).ToHaveCountAsync(2);
+        await Expect(waiting.Nth(1)).ToBeAttachedAsync();
         await Speaker(page, 1, next);
         var second = (await page.Locator(".target-mark.speaking").BoundingBoxAsync())!;
         var field = (await page.Locator("#ships").BoundingBoxAsync())!;
@@ -144,7 +171,8 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         Assert.InRange(dy, field.Height * .07, field.Height);
         await Expect(locked).ToHaveCountAsync(0);
         await Expect(answer).ToHaveValueAsync("");
-        await page.EvaluateAsync("testVoice.finish()");
+        // More ships can join the rotation before the second announcement ends.
+        await WaitForAnnouncement(page, word);
         await Speaker(page, 0, word);
         await Start(page, word);
         await Slots(slots, word, word[..1]);
@@ -635,7 +663,7 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         var page = await context.NewPageAsync();
         var errors = new List<string>();
         page.PageError += (_, error) => errors.Add(error);
-        var flight = new Flight(Enumerable.Range(0, Vocabulary.Words.Count));
+        var flight = new Flight(Enumerable.Range(0, Vocabulary.Words.Count), new Random(1));
         flight.Ships.Clear();
         await OpenCheckpoint(page, new Pilot { Flight = flight });
         await Button(page, "Resume mission").ClickAsync();
@@ -652,7 +680,12 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
     {
         await using var context = await site.NewContext("Desktop Chrome", true);
         var page = await context.NewPageAsync();
-        await Launch(page);
+        // Skip the pause for explosion sounds so slow test browsers can keep up with arrivals.
+        await page.GotoAsync("./");
+        await Button(page, "Settings").ClickAsync();
+        await page.Locator("[data-volume=effects]").PressAsync("Home");
+        await Button(page, "Done").ClickAsync();
+        await Button(page, "Launch mission").ClickAsync();
         var words = new List<string>();
         for (var i = 0; i < Vocabulary.Words.Count; i++)
         {
@@ -816,8 +849,12 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         await using var context = await site.NewContext("Desktop Chrome", false);
         var page = await context.NewPageAsync();
         await page.GotoAsync("./");
-        var settings = Button(page, "Sound and motion settings");
+        var settings = Button(page, "Settings");
         await settings.ClickAsync();
+        var window = page.GetByRole(AriaRole.Slider, new() { Name = "Spawn window" });
+        await Expect(window).ToHaveValueAsync("2");
+        await window.PressAsync("ArrowRight");
+        await Expect(page.Locator("output[for=spawn-window]")).ToHaveTextAsync("2.5 s");
         await page.Locator("[data-volume=voice]").PressAsync("Home");
         await page.Locator("[data-volume=voice]").PressAsync("ArrowRight");
         await page.Locator("[data-volume=effects]").PressAsync("Home");
@@ -834,6 +871,7 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         await page.ReloadAsync();
         await Expect(page.Locator("#app")).ToHaveClassAsync(new Regex(@"\breduced\b"));
         var sound = (await Saved(page)).Settings;
+        Assert.Equal(2.5, sound.SpawnWindowSeconds);
         Assert.Equal(16, sound.Voice);
         Assert.Equal(0, sound.Effects);
         Assert.True(sound.ReducedMotion);
@@ -850,6 +888,12 @@ public sealed class FlightBrowserTests(PublishedSite site) : IClassFixture<Publi
         Assert.Equal(0, await page.EvaluateAsync<int>("testVoice.active"));
         Assert.Equal(word[..1], (await Saved(page)).Flight!.Prefix);
         await page.EvaluateAsync(visibility, false);
+        await settings.ClickAsync();
+        await Expect(window).ToHaveValueAsync("2.5");
+        await window.PressAsync("Home");
+        await Expect(window).ToHaveValueAsync("0.5");
+        await Button(page, "Done").ClickAsync();
+        Assert.Equal(.5, (await Saved(page)).Settings.SpawnWindowSeconds);
         await Button(page, "Resume flight").ClickAsync();
         await Expect(page.Locator("#answer")).ToHaveValueAsync(word[..1]);
         await page.Locator("#answer").FillAsync(word);

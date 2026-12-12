@@ -1,0 +1,8 @@
+Orbital Intercept voice recordings
+
+The word cues use the Cedar voice from OpenAI GPT-Audio-1.5. Each clip
+contains one word spoken in American English. The clips are volume-matched
+and saved as 24 kHz mono PCM WAV files.
+
+Voice model
+https://developers.openai.com/api/docs/models/gpt-audio-1.5

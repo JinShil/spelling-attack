@@ -13,7 +13,7 @@ public sealed class FlightTests
     {
         var id = target ?? flight.Locked ?? flight.Ships[0].Id;
         Assert.True(flight.LockTarget(id));
-        var word = Vocabulary.Words[id];
+        var word = flight.WordList.Words[id];
         for (var i = flight.Prefix.Length; i < word.Length; i++)
         {
             var shot = flight.Fire(word[i]);
@@ -38,20 +38,61 @@ public sealed class FlightTests
     [Fact]
     public void EveryWordHasItsOwnLosslessRecording()
     {
-        var folder = Path.Combine(AppContext.BaseDirectory, "voice");
-        Assert.Equal(Vocabulary.Words.Order(), Directory.GetFiles(folder, "*.wav").Select(Path.GetFileNameWithoutExtension).Order());
         var hashes = new HashSet<string>();
-        foreach (var word in Vocabulary.Words)
+        foreach (var list in Vocabulary.Lists)
         {
-            var clip = File.ReadAllBytes(Path.Combine(folder, word + ".wav"));
-            Assert.True(clip.Length > 1024);
-            Assert.True(clip.AsSpan(0, 4).SequenceEqual("RIFF"u8) && clip.AsSpan(8, 4).SequenceEqual("WAVE"u8));
-            Assert.Equal(1, BinaryPrimitives.ReadUInt16LittleEndian(clip.AsSpan(20)));
-            Assert.Equal(1, BinaryPrimitives.ReadUInt16LittleEndian(clip.AsSpan(22)));
-            Assert.Equal(24000U, BinaryPrimitives.ReadUInt32LittleEndian(clip.AsSpan(24)));
-            Assert.Equal(16, BinaryPrimitives.ReadUInt16LittleEndian(clip.AsSpan(34)));
-            Assert.True(hashes.Add(Convert.ToHexString(SHA256.HashData(clip))));
+            var folder = Path.Combine(AppContext.BaseDirectory, "word-lists", list.Id);
+            Assert.NotEmpty(list.Words);
+            Assert.All(list.Words, word => Assert.Matches("^[a-z]{1,32}$", word));
+            Assert.Equal(list.Words.Order(), Directory.GetFiles(folder, "*.wav").Select(Path.GetFileNameWithoutExtension).Order());
+            foreach (var word in list.Words)
+            {
+                var clip = File.ReadAllBytes(Path.Combine(folder, word + ".wav"));
+                Assert.True(clip.Length > 1024);
+                Assert.True(clip.AsSpan(0, 4).SequenceEqual("RIFF"u8) && clip.AsSpan(8, 4).SequenceEqual("WAVE"u8));
+                Assert.Equal(1, BinaryPrimitives.ReadUInt16LittleEndian(clip.AsSpan(20)));
+                Assert.Equal(1, BinaryPrimitives.ReadUInt16LittleEndian(clip.AsSpan(22)));
+                Assert.Equal(24000U, BinaryPrimitives.ReadUInt32LittleEndian(clip.AsSpan(24)));
+                Assert.Equal(16, BinaryPrimitives.ReadUInt16LittleEndian(clip.AsSpan(34)));
+                Assert.True(hashes.Add(Convert.ToHexString(SHA256.HashData(clip))));
+            }
         }
+    }
+
+    [Fact]
+    public void SelectedVocabularyDeterminesTheMissionCheckpointAndPracticeWords()
+    {
+        var list = Assert.IsType<WordList>(Vocabulary.Find("short-vowels"));
+        var flight = Flight.NewMission(new Random(0), list);
+        Assert.Equal(Enumerable.Range(0, list.Words.Count), flight.Pending.Order());
+        Assert.Equal(list.Words.Count, flight.Total);
+        Assert.Equal(0, flight.Cleared);
+        Spell(flight);
+        flight.Advance(flight.SecondsUntilSpawn);
+        var ship = Assert.Single(flight.Ships);
+        Assert.True(flight.LockTarget(ship.Id));
+        flight.Fire(ship.Word[0]);
+        flight.Fire('z');
+
+        var pilot = new Pilot { Flight = flight, WordListId = "silent-e" };
+        var saved = PilotSave.Write(pilot);
+        var loaded = PilotSave.Read(saved, null, false);
+        Assert.Equal("silent-e", loaded.WordListId);
+        var restored = Assert.IsType<Flight>(loaded.Flight);
+        Assert.Same(list, restored.WordList);
+        Assert.Equal(1, restored.Cleared);
+        Assert.Equal(ship.Word, Assert.Single(restored.Ships).Word);
+        Assert.Equal(ship.Word[..1], restored.Prefix);
+
+        var practice = Flight.NewPractice(restored.Mistakes, restored.WordList);
+        Assert.Equal(ship.Word, Assert.Single(practice.Ships).Word);
+        Assert.Equal(1, practice.Total);
+        Spell(practice);
+        Assert.Equal(1, practice.Cleared);
+
+        var damaged = JsonNode.Parse(saved)!;
+        damaged["flight"]!["pending"]![0] = list.Words.Count;
+        Assert.Null(PilotSave.Read(damaged.ToJsonString(), null, false).Flight);
     }
 
     [Fact]
@@ -87,10 +128,12 @@ public sealed class FlightTests
     public void ShipsKeepEnteringOneAtATimePastFive()
     {
         var flight = new Flight(Enumerable.Range(0, Vocabulary.Words.Count), new Random(2));
-        flight.Advance(flight.SecondsUntilSpawn - .01);
         Assert.Single(flight.Ships);
         for (var count = 2; count <= 6; count++)
         {
+            Assert.InRange(flight.SecondsUntilSpawn, double.Epsilon, 2);
+            flight.Advance(flight.SecondsUntilSpawn / 2);
+            Assert.Equal(count - 1, flight.Ships.Count);
             Assert.Empty(flight.Advance(flight.SecondsUntilSpawn));
             Assert.Equal(Enumerable.Range(0, count), flight.Ships.Select(s => s.Id));
             Assert.Equal(0, flight.Ships[^1].Progress);
@@ -101,24 +144,56 @@ public sealed class FlightTests
     }
 
     [Fact]
-    public void SpawnDelayVariesBetweenThreeAndFiveSecondsAndSurvivesAnEmptyCheckpoint()
+    public void SpawnWindowScalesNewAndResumedCountdowns()
+    {
+        var pilot = new Pilot();
+        Assert.Equal(2, pilot.Settings.SpawnWindowSeconds);
+        pilot.Settings.SpawnWindowSeconds = 6;
+        var flight = pilot.Flight = Flight.NewMission(new Random(1), settings: pilot.Settings);
+        var baseline = Flight.NewMission(new Random(1));
+        Assert.Single(flight.Ships);
+        Assert.Equal(baseline.SecondsUntilSpawn * 3, flight.SecondsUntilSpawn);
+
+        flight.Advance(flight.SecondsUntilSpawn / 2);
+        var restored = PilotSave.Read(PilotSave.Write(pilot), null, false);
+        var resumed = Assert.IsType<Flight>(restored.Flight);
+        Assert.Equal(6, restored.Settings.SpawnWindowSeconds);
+        Assert.Equal(flight.SecondsUntilSpawn, resumed.SecondsUntilSpawn, 12);
+        restored.Settings.SpawnWindowSeconds = .5;
+        Assert.Equal(flight.SecondsUntilSpawn / 12, resumed.SecondsUntilSpawn, 12);
+        resumed.Advance(resumed.SecondsUntilSpawn);
+        Assert.Equal(2, resumed.Ships.Count);
+        Assert.InRange(resumed.SecondsUntilSpawn, double.Epsilon, .5);
+    }
+
+    [Fact]
+    public void LateUpdateSpawnsOnlyOneShipAndStartsAFreshCountdown()
+    {
+        var flight = Flight.NewMission(new Random(1));
+        flight.Advance(5);
+        Assert.Equal(flight.Pending.Take(2), flight.Ships.Select(ship => ship.Id));
+        Assert.InRange(flight.SecondsUntilSpawn, double.Epsilon, 2);
+    }
+
+    [Fact]
+    public void SpawnDelayVariesWithinTwoSecondsAndSurvivesAnEmptyCheckpoint()
     {
         var flight = new Flight(Enumerable.Range(0, Vocabulary.Words.Count), new Random(0));
         var delay = flight.SecondsUntilSpawn;
-        Assert.InRange(delay, 3, 5);
+        Assert.InRange(delay, double.Epsilon, 2);
         Spell(flight);
         Assert.Equal(delay, flight.SecondsUntilSpawn);
         var json = PilotSave.Write(new Pilot { Flight = flight });
         var restored = PilotSave.Read(json, null, false).Flight!;
         Assert.Empty(restored.Ships);
         Assert.Equal(delay, restored.SecondsUntilSpawn);
-        restored.Advance(delay - .01);
+        restored.Advance(delay / 2);
         Assert.Empty(restored.Ships);
         restored.Advance(restored.SecondsUntilSpawn);
         Assert.Equal(1, Assert.Single(restored.Ships).Id);
 
         flight.Advance(delay);
-        Assert.InRange(flight.SecondsUntilSpawn, 3, 5);
+        Assert.InRange(flight.SecondsUntilSpawn, double.Epsilon, 2);
         Assert.NotEqual(delay, flight.SecondsUntilSpawn);
     }
 
@@ -182,6 +257,7 @@ public sealed class FlightTests
     {
         var pilot = PilotSave.Read(null, """{"settings":{"voice":77},"list":["outside"]}""", true);
         Assert.Equal(77, pilot.Settings.Voice);
+        Assert.Equal(2, pilot.Settings.SpawnWindowSeconds);
         Assert.True(pilot.Settings.ReducedMotion);
         Assert.Null(pilot.Flight);
         var f = pilot.Flight = Ordered();
@@ -199,11 +275,13 @@ public sealed class FlightTests
 
         var data = JsonNode.Parse(PilotSave.Write(pilot))!;
         var saved = data["flight"]!.AsObject();
+        data.AsObject().Remove("wordListId");
+        saved.Remove("wordListId");
         data["pace"] = "cadet";
         saved["pace"] = "cadet";
         saved["secondsUntilSpawn"] = 5.75;
         var migrated = PilotSave.Read(data.ToJsonString(), null, false).Flight!;
-        Assert.Equal(5, migrated.SecondsUntilSpawn);
+        Assert.Equal(2, migrated.SecondsUntilSpawn);
         Assert.Equal(f.TimeLimit(f.Ships[0]), migrated.TimeLimit(migrated.Ships[0]));
 
         saved.Remove("secondsUntilSpawn");

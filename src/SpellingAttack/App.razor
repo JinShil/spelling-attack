@@ -4,7 +4,7 @@
         <div class="brand"><span class="insignia"><Icon Name="badge"/></span><span>SPELLING<span class="brand-light">ATTACK</span></span></div>
         <div class="top-actions">
             <div class="record"><Icon Name="trophy"/><div><span class="small-label">PERSONAL BEST</span><strong id="best">@Score(pilot.Best)</strong></div></div>
-            <button type="button" data-action="settings" class="square" aria-label="Sound and motion settings" title="Settings"
+            <button type="button" data-action="settings" class="square" aria-label="Settings" title="Settings"
                     disabled="@(!ready)" hidden="@(flight is not null)" @onclick="() => OpenDialog(Dialog.Settings)"><Icon Name="settings"/></button>
             <button type="button" data-action="pause" class="square" aria-label="Pause flight" title="Pause (Esc)"
                     hidden="@(flight is null)" @onclick="() => OpenDialog(Dialog.Pause)"><Icon Name="pause"/></button>
@@ -15,13 +15,23 @@
             <div class="kicker"><i></i> 3D SPELLING ARCADE</div>
             <h1>ORBITAL<br/><em>INTERCEPT</em></h1>
             <p class="intro">Ships take turns speaking. Type the first letter you hear to lock on, or press Enter to hear the nearest ship.</p>
+            <div class="list-picker">
+                <label class="small-label" for="word-list">Word list</label>
+                <select id="word-list" aria-describedby="list-description" @bind="pilot.WordListId" @bind:after="Save">
+                    @foreach (var list in Vocabulary.Lists)
+                    {
+                        <option value="@list.Id">@list.Name</option>
+                    }
+                </select>
+                <p id="list-description">@SelectedList.Description</p>
+            </div>
             <div class="start-actions">
-                <button @ref="launchButton" type="button" class="launch" data-action="launch" @onclick="() => Launch(true)"><Icon Name="play"/><span>@(pilot.Flight is null ? "Launch mission" : "Resume mission")</span></button>
+                <button @ref="launchButton" type="button" class="launch" data-action="launch" @onclick="() => Launch(true)"><Icon Name="play"/><span>@(CanResume ? "Resume mission" : "Launch mission")</span></button>
                 <GameButton Action="help" Text="How to play" Glyph="help" Class="text-button" OnClick="() => OpenDialog(Dialog.Help)"/>
             </div>
         </div>
         <div class="craft-note" aria-hidden="true"><span></span><div><small>YOUR INTERCEPTOR</small><b>Kestrel</b></div></div>
-        <footer class="mission-spec"><div><b>@Vocabulary.Words.Count</b><span>WORDS</span></div><div><b>@Flight.MaxShields.ToString("00")</b><span>SHIELDS</span></div></footer>
+        <footer class="mission-spec"><div><b>@SelectedList.Words.Count</b><span>WORDS</span></div><div><b>@Flight.MaxShields.ToString("00")</b><span>SHIELDS</span></div></footer>
     </section>
     <section id="cockpit" aria-label="Flight controls" hidden="@(flight is null)">
         <div class="telemetry">
@@ -70,12 +80,20 @@
                 <ol class="steps">
                     <li><Icon Name="sound"/><div><b>Listen for a ship’s word.</b><p>Start spelling the word you just heard to lock on, or press Enter to lock onto the nearest ship and hear its word. Tab or Space skips to the next ship while you’re unlocked.</p></div></li>
                     <li><Icon Name="keyboard"/><div><b>Type to fire.</b><p>Each correct letter fires a laser. A wrong letter makes the target fire back. The final correct shot destroys the ship on impact. Locking on pauses automatic announcements. Space repeats the target’s word. Enter also repeats it if your target is closest, or releases the lock if another ship is closer.</p></div></li>
-                    <li><Icon Name="shield"/><div><b>Protect your shields.</b><p>Clear all 20 words before three ships reach you. A missed ship returns for another pass.</p></div></li>
+                    <li><Icon Name="shield"/><div><b>Protect your shields.</b><p>Clear every word in your list before three ships reach you. A missed ship returns for another pass.</p></div></li>
                 </ol>
                 <GameButton Action="close" Text="Got it" Glyph="arrow" Class="launch" OnClick="CloseOverlay"/>
                 break;
             case Dialog.Settings:
                 @Heading("Settings", "settings")
+                <div class="slider">
+                    <label for="spawn-window">Spawn window</label>
+                    <output for="spawn-window">@(pilot.Settings.SpawnWindowSeconds) s</output>
+                    <input id="spawn-window" type="range" min="@GameSettings.MinSpawnWindow" max="@GameSettings.MaxSpawnWindow" step="@GameSettings.SpawnWindowStep"
+                           aria-describedby="spawn-hint" aria-valuetext="@(pilot.Settings.SpawnWindowSeconds) s"
+                           @bind="pilot.Settings.SpawnWindowSeconds" @bind:event="oninput" @bind:after="Save"/>
+                    <small id="spawn-hint">Ships arrive after a random delay up to this limit.</small>
+                </div>
                 <label class="slider">Voice volume <output id="voice-value">@(pilot.Settings.Voice)%</output>
                     <input data-volume="voice" type="range" min="15" max="100" @bind="pilot.Settings.Voice" @bind:event="oninput" @bind:after="ChangeSettings"/></label>
                 <label class="slider">Effects volume <output id="effects-value">@(pilot.Settings.Effects)%</output>
@@ -103,8 +121,8 @@
             case Dialog.Results when result is not null:
                 var won = result.Pending.Count == 0;
                 @Heading(won ? "Sector cleared!" : "Shields down", won ? "trophy" : "shield")
-                <p>@(won ? "You spelled all 20 words and brought your interceptor home." : "Your flight has ended. Try another pass through the sector.")</p>
-                <div class="result-stats"><div><b>@Score(result.Score)</b><small>SCORE</small></div><div><b>@result.Cleared / @Vocabulary.Words.Count</b><small>CLEARED</small></div><div><b>@(result.BestChain)×</b><small>BEST STREAK</small></div></div>
+                <p>@(won ? $"You spelled all {result.Total} words in {result.WordList.Name}." : $"Your {result.WordList.Name} flight has ended. Try another pass through the sector.")</p>
+                <div class="result-stats"><div><b>@Score(result.Score)</b><small>SCORE</small></div><div><b>@result.Cleared / @result.Total</b><small>CLEARED</small></div><div><b>@(result.BestChain)×</b><small>BEST STREAK</small></div></div>
                 <div class="dialog-actions">
                     <GameButton Action="again" Text="Fly again" Glyph="play" Class="launch" OnClick="() => Launch(false)"/>
                     @if (result.Mistakes.Count > 0) { <GameButton Action="practice" Text="Practice tricky words" Glyph="repeat" OnClick="Practice"/> }

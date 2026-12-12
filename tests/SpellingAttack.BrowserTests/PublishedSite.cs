@@ -33,7 +33,8 @@ public sealed class PublishedSite : IAsyncLifetime
         {
             site.Use(async (context, next) =>
             {
-                if (context.Request.Path.StartsWithSegments("/voice"))
+                if (context.Request.Path.StartsWithSegments("/word-lists") &&
+                    context.Request.Path.Value?.EndsWith(".wav", StringComparison.Ordinal) == true)
                 {
                     RecordingRequests.Enqueue(context.Request.Path + context.Request.QueryString);
                     if (FailVoice)

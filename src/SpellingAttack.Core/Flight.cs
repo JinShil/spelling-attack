@@ -2,26 +2,15 @@ using System.Text.Json.Serialization;
 
 namespace SpellingAttack.Core;
 
-public static class Vocabulary
-{
-    public static IReadOnlyList<string> Words { get; } = LoadWords();
-
-    private static IReadOnlyList<string> LoadWords()
-    {
-        using var stream = typeof(Vocabulary).Assembly.GetManifestResourceStream("SpellingAttack.Core.words.txt")!;
-        using var reader = new StreamReader(stream);
-        return Array.AsReadOnly(reader.ReadToEnd().Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries));
-    }
-}
-
 // A returning ship gets a new instance, even when it carries the same word.
-public sealed class Ship(int id, int lane, double progress = 0, int? entry = null)
+public sealed class Ship(int id, int lane, double progress = 0, int? entry = null, WordList? wordList = null)
 {
     public int Id { get; } = id;
     public int Lane { get; } = lane;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? Entry { get; } = entry;
     public double Progress { get; internal set; } = progress;
-    [JsonIgnore] public string Word => Vocabulary.Words[Id];
+    [JsonIgnore] public WordList WordList { get; } = wordList ?? Vocabulary.Default;
+    [JsonIgnore] public string Word => WordList.Words[Id];
 }
 
 public enum ShotKind { Ignored, Miss, Hit, Destroyed }
@@ -31,14 +20,13 @@ public sealed class Flight
 {
     public const int MaxShields = 3;
     private const int ApproachTimeVariants = 5;
-    private const double MinSpawnInterval = 3;
-    private const double SpawnIntervalRange = 2;
-    internal const double MaxSpawnInterval = MinSpawnInterval + SpawnIntervalRange;
     public const int EntryColumns = 8;
     public const int EntryRows = 3;
     internal const int EntryCount = EntryColumns * EntryRows;
     private readonly Random random;
     private readonly bool untimed;
+    private readonly GameSettings settings;
+    private double spawnFraction;
 
     public List<int> Pending { get; }
     public List<Ship> Ships { get; } = [];
@@ -50,34 +38,47 @@ public sealed class Flight
     public List<int> Mistakes { get; } = [];
     public string Prefix { get; internal set; } = "";
     public bool Clean { get; internal set; } = true;
-    public double SecondsUntilSpawn { get; internal set; }
+    // Keep the same fraction of the countdown when the player changes the window while paused.
+    public double SecondsUntilSpawn
+    {
+        get => spawnFraction * settings.SpawnWindowSeconds;
+        internal set => spawnFraction = value / settings.SpawnWindowSeconds;
+    }
     public int EntryOffset { get; }
+    public string WordListId => WordList.Id;
 
-    [JsonIgnore] public int Cleared => Vocabulary.Words.Count - Pending.Count;
+    [JsonIgnore] public WordList WordList { get; }
+    [JsonIgnore] public int Total { get; }
+    [JsonIgnore] public int Cleared => Total - Pending.Count;
     [JsonIgnore] public bool IsFlying => Shields > 0 && Pending.Count > 0;
 
     public Flight(IEnumerable<int> pending, Random? random = null) :
-        this(pending, (random ?? Random.Shared).Next(EntryCount), random) { }
+        this(pending, (random ?? Random.Shared).Next(EntryCount), Vocabulary.Default, random) { }
 
-    internal Flight(IEnumerable<int> pending, int entryOffset, Random? random = null, bool untimed = false)
+    internal Flight(IEnumerable<int> pending, int entryOffset, WordList wordList, Random? random = null,
+        bool untimed = false, GameSettings? settings = null)
     {
         this.random = random ?? Random.Shared;
+        this.settings = settings ?? new();
         this.untimed = untimed;
         Pending = [.. pending];
+        WordList = wordList;
+        Total = untimed ? Pending.Count : WordList.Words.Count;
         EntryOffset = entryOffset;
         SpawnShip();
     }
 
-    public static Flight NewMission(Random? random = null)
+    public static Flight NewMission(Random? random = null, WordList? wordList = null, GameSettings? settings = null)
     {
-        var words = Enumerable.Range(0, Vocabulary.Words.Count).ToArray();
+        wordList ??= Vocabulary.Default;
+        var words = Enumerable.Range(0, wordList.Words.Count).ToArray();
         random ??= Random.Shared;
         random.Shuffle(words);
-        return new Flight(words, random);
+        return new Flight(words, random.Next(EntryCount), wordList, random, settings: settings);
     }
 
-    public static Flight NewPractice(IEnumerable<int> words) =>
-        new(words, Random.Shared.Next(EntryCount), untimed: true);
+    public static Flight NewPractice(IEnumerable<int> words, WordList? wordList = null) =>
+        new(words, Random.Shared.Next(EntryCount), wordList ?? Vocabulary.Default, untimed: true);
 
     public double TimeLimit(Ship ship) => 17 + ship.Word.Length * .85 + (ship.Lane % ApproachTimeVariants) * 3;
 
@@ -91,8 +92,8 @@ public sealed class Flight
         // Cleared ships, shield hits and active ships account for every arrival so far.
         var spawned = Cleared + (MaxShields - Shields) + Ships.Count;
         var entry = (EntryOffset + spawned) % EntryCount;
-        Ships.Add(new Ship(id, lane, entry: entry));
-        SecondsUntilSpawn = MinSpawnInterval + SpawnIntervalRange * random.NextDouble();
+        Ships.Add(new Ship(id, lane, entry: entry, wordList: WordList));
+        spawnFraction = 1 - random.NextDouble();
     }
 
     public bool LockTarget(int id)

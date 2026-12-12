@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="words.txt" />
+    <EmbeddedResource Include="../SpellingAttack/wwwroot/word-lists/**/words.txt"
+                      LogicalName="WordLists/$([System.String]::Copy('%(RecursiveDir)').Replace('\', '/'))words.txt" />
   </ItemGroup>
 </Project>

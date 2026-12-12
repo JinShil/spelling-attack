@@ -11,6 +11,11 @@ return await VoiceGenerator.RunAsync(args);
 
 static class VoiceGenerator
 {
+    private sealed record Recording(string ListId, string Word)
+    {
+        public string RelativePath => Path.Combine(ListId, $"{Word}.wav");
+    }
+
     private const int SampleRate = 24_000;
     private static readonly Guid PcmSubformat = new("00000001-0000-0010-8000-00aa00389b71");
     private const string Prompt =
@@ -25,32 +30,53 @@ static class VoiceGenerator
         if (args.Any(arg => arg is "-h" or "--help"))
         {
             Console.WriteLine("""
-                dotnet scripts/generate-voice.cs -- [word ... | --replace]
+                dotnet scripts/generate-voice.cs -- [--list <list-id>] [word ... | --replace]
 
-                Generate WAVs for missing mission words.
-                Pass individual words to record them again, or use --replace for the full list.
+                Generate WAVs for missing mission words across all lists or one selected list.
+                Pass individual words to record them again, or use --replace to record every matching word.
                 Set OPENAI_API_KEY when generating recordings.
                 """);
             return 0;
         }
 
-        var replace = args.Contains("--replace");
-        var requested = args.Where(arg => arg != "--replace").Distinct().ToArray();
+        var arguments = args.ToList();
+        string? listId = null;
+        var listOption = arguments.IndexOf("--list");
+        if (listOption >= 0)
+        {
+            if (listOption + 1 == arguments.Count || arguments[listOption + 1].StartsWith('-'))
+                return Fail("Pass a list ID after --list.", 2);
+            listId = arguments[listOption + 1];
+            arguments.RemoveRange(listOption, 2);
+        }
+        var replace = arguments.Remove("--replace");
+        var requested = arguments.Distinct().ToArray();
+        if (requested.Any(arg => arg.StartsWith('-')))
+            return Fail("Use --help for the supported options.", 2);
         if (replace && requested.Length > 0)
             return Fail("Pass individual words or use --replace.", 2);
 
         try
         {
             var root = Path.GetFullPath("..", Path.GetDirectoryName(sourcePath)!);
-            var output = Path.Combine(root, "src", "SpellingAttack", "wwwroot", "voice");
-            var manifest = await ReadWordsAsync(root);
-            var unknown = requested.Except(manifest).Order(StringComparer.Ordinal).ToArray();
+            var output = Path.Combine(root, "src", "SpellingAttack", "wwwroot", "word-lists");
+            var manifests = Directory.EnumerateDirectories(output)
+                .Where(directory => listId is null || Path.GetFileName(directory) == listId)
+                .Order(StringComparer.Ordinal).ToArray();
+            if (manifests.Length == 0) return Fail($"Unknown word list '{listId}'.", 2);
+            var recordings = new List<Recording>();
+            foreach (var directory in manifests)
+            {
+                var entries = await ReadWordsAsync(Path.Combine(directory, "words.txt"));
+                recordings.AddRange(entries.Select(word => new Recording(Path.GetFileName(directory), word)));
+            }
+            var unknown = requested.Except(recordings.Select(item => item.Word)).Order(StringComparer.Ordinal).ToArray();
             if (unknown.Length > 0)
                 return Fail($"Unknown mission words ({string.Join(", ", unknown)}).", 2);
 
-            var words = requested.Length > 0
-                ? requested
-                : manifest.Where(word => replace || !File.Exists(Path.Combine(output, $"{word}.wav"))).ToArray();
+            var words = recordings.Where(item => requested.Length > 0
+                ? requested.Contains(item.Word)
+                : replace || !File.Exists(Path.Combine(output, item.RelativePath))).ToArray();
             if (words.Length == 0)
             {
                 Console.WriteLine("All mission words already have recordings.");
@@ -71,25 +97,21 @@ static class VoiceGenerator
             var staging = Directory.CreateDirectory(Path.Combine(root, $".voice-{Guid.NewGuid():N}"));
             try
             {
-                foreach (var word in words)
+                foreach (var item in words)
                 {
-                    var audio = await RenderWordAsync(client, word);
-                    SaveRecording(audio, Path.Combine(staging.FullName, $"{word}.wav"));
-                    Console.WriteLine($"Rendered {word}");
+                    var audio = await RenderWordAsync(client, item.Word);
+                    var path = Path.Combine(staging.FullName, item.RelativePath);
+                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                    SaveRecording(audio, path);
+                    Console.WriteLine($"Rendered {item.ListId}/{item.Word}");
                 }
 
-                Directory.CreateDirectory(output);
-                foreach (var word in words)
-                {
-                    var filename = $"{word}.wav";
-                    File.Move(Path.Combine(staging.FullName, filename), Path.Combine(output, filename), overwrite: true);
-                }
+                foreach (var item in words)
+                    File.Move(Path.Combine(staging.FullName, item.RelativePath), Path.Combine(output, item.RelativePath), overwrite: true);
             }
             finally
             {
-                foreach (var file in staging.EnumerateFiles())
-                    file.Delete();
-                staging.Delete();
+                staging.Delete(recursive: true);
             }
 
             return 0;
@@ -107,17 +129,25 @@ static class VoiceGenerator
         return exitCode;
     }
 
-    private static async Task<string[]> ReadWordsAsync(string root)
+    private static async Task<string[]> ReadWordsAsync(string path)
     {
-        var words = await File.ReadAllLinesAsync(Path.Combine(root, "src", "SpellingAttack.Core", "words.txt"));
-        if (words.Any(word => word.Length == 0 || word.Any(letter => letter is < 'a' or > 'z')))
-            throw new InvalidDataException("Mission words must use lowercase English letters.");
+        var words = await File.ReadAllLinesAsync(path);
+        if (words.Length == 0 || words.Distinct().Count() != words.Length ||
+            words.Any(word => word.Length is 0 or > 32 || word.Any(letter => letter is < 'a' or > 'z')))
+            throw new InvalidDataException($"{path} needs unique words of 1–32 lowercase English letters.");
         return words;
     }
 
     private static async Task<byte[]> RenderWordAsync(HttpClient client, string word)
     {
-        var directions = word == "cup" ? Prompt + " Use the short u vowel /ʌ/, as in 'up'." : Prompt;
+        var directions = word switch
+        {
+            "bag" => Prompt + " Pronounce it /bæɡ/ as one syllable. Clearly release the opening /b/ before the short a vowel, as in 'bat'.",
+            "cup" => Prompt + " Use the short u vowel /ʌ/, as in 'up'.",
+            "hop" => Prompt + " Say the everyday verb for a small jump. Give it a light, natural initial /h/ and rhyme it exactly with 'top' and 'mop'. Pronounce it /hɑp/ in one relaxed syllable.",
+            "thin" => Prompt + " Pronounce 'thin' /θɪn/ very deliberately for a phonics lesson. Form the soft TH with the tip of the tongue protruding between the teeth, lips wide apart. Let the short i vowel begin to resonate as the tongue draws back. Keep the friction of the th gentle and quiet, with no forceful hiss.",
+            _ => Prompt
+        };
         var payload = new JsonObject
         {
             ["model"] = "gpt-audio-1.5",

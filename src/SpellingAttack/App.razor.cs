@@ -28,14 +28,16 @@ public partial class App : IAsyncDisposable
     private Dialog? modal, displayedDialog;
     private Focus? focus;
     private bool ready, practice, hidden;
-    private int practiceSize, announcementId, misses, secondsToImpact;
+    private int announcementId, misses, secondsToImpact;
     private double lastFrame, lastHud, endDelay, toastUntil, rangeFraction;
     private string announcement = "", feedback = "", lastWord = "";
 
-    private int Total => practice ? practiceSize : Vocabulary.Words.Count;
-    private int Cleared => flight is null ? 0 : Total - flight.Pending.Count;
+    private WordList SelectedList => Vocabulary.Find(pilot.WordListId) ?? Vocabulary.Default;
+    private bool CanResume => pilot.Flight?.WordListId == pilot.WordListId;
+    private int Total => flight?.Total ?? SelectedList.Words.Count;
+    private int Cleared => flight?.Cleared ?? 0;
     private string Answer => flight?.Prefix is { Length: > 0 } prefix ? prefix : lastWord;
-    private int AnswerLength => flight?.Locked is int id ? Vocabulary.Words[id].Length : Math.Max(1, lastWord.Length);
+    private int AnswerLength => flight?.Locked is int id ? flight.WordList.Words[id].Length : Math.Max(1, lastWord.Length);
     private string Hint => flight?.Locked is null ? SelectHint : SpellHint;
     private string EnterLabel => flight is not { Locked: int locked } mission ? "Lock" :
         space.Scene.ClosestShip(mission)?.Id == locked ? "Replay" : "Release";
@@ -85,8 +87,9 @@ public partial class App : IAsyncDisposable
     private void Launch(bool resume)
     {
         practice = false;
+        var wordList = resume ? SelectedList : result?.WordList ?? SelectedList;
         result = null;
-        flight = resume && pilot.Flight is not null ? pilot.Flight : Flight.NewMission();
+        flight = resume && CanResume ? pilot.Flight : Flight.NewMission(wordList: wordList, settings: pilot.Settings);
         pilot.Flight = flight;
         Save();
         StartFlight();
@@ -96,8 +99,7 @@ public partial class App : IAsyncDisposable
     {
         if (result?.Mistakes is not { Count: > 0 } words) return;
         practice = true;
-        practiceSize = words.Count;
-        flight = Flight.NewPractice(words);
+        flight = Flight.NewPractice(words, result.WordList);
         StartFlight();
     }
 

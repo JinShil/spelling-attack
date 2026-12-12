@@ -1,0 +1,12 @@
+flag
+clap
+drum
+grin
+sled
+spot
+chin
+chop
+shell
+brush
+thin
+bath
